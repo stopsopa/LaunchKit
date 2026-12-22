@@ -27,9 +27,11 @@ final class IntegrationTests: XCTestCase {
     }
 
     func cleanup() {
-        let target = env.serviceTarget(.user, label)
-        Executor(env: env, client: client).bootout([target])
-        _ = client.launchctl(["enable", target])
+        for l in [label, label + ".healthcheck"] {
+            let target = env.serviceTarget(.user, l)
+            Executor(env: env, client: client).bootout([target])
+            _ = client.launchctl(["enable", target])
+        }
     }
 
     func config(exit code: Int = 0, enabled: Bool = true) throws -> Config {
@@ -90,7 +92,7 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(r.sync, .inSync)
         XCTAssertTrue(r.marked && r.permissionsOK && r.loadedMatchesFile && r.job.loaded)
         XCTAssertEqual(r.job.lastExit, 0)
-        XCTAssertEqual(r.level, .ok, "\(r.checks)")
+        XCTAssertLessThanOrEqual(r.level, .info, "\(r.checks)")
         XCTAssertEqual(try sync(cfg), [])
 
         // 3. run now through launchd
@@ -141,5 +143,64 @@ final class IntegrationTests: XCTestCase {
             Planner.plan(reports: [], orphans: Inspector(env: env, client: client).orphans(empty), env: env), config: empty)
         XCTAssertFalse(client.state(target).loaded)
         XCTAssertFalse(FileManager.default.fileExists(atPath: plistPath))
+    }
+
+    /// A kept-alive process: launchd restarts it when killed, Stop really stops it, and the
+    /// generated health-check job restarts it when the check fails although the process is alive.
+    func testServerRestartPolicyStopStartAndHealthcheck() throws {
+        let target = env.serviceTarget(.user, label)
+        FileManager.default.createFile(atPath: dir + "/healthy", contents: nil)
+        let cfg = try Config.parse("""
+        services:
+          - Label: \(label)
+            ProgramArguments: [/bin/sleep, "600"]
+            KeepAlive: true
+            ThrottleInterval: 1
+            StandardErrorPath: ~/server.log
+            healthcheck:
+              command: test -f ~/healthy
+              interval: 5
+              retries: 1
+        """).resolved(env)
+        XCTAssertEqual(cfg.services.count, 2)
+        try sync(cfg)
+        let ops = Ops(env: env, client: client)
+        let server = cfg.services[0]
+        waitUntil("server up") { self.client.state(target).running }
+        let pid1 = try XCTUnwrap(client.state(target).pid)
+        XCTAssertTrue(try ops.start(server).alreadyRunning)
+
+        // restart policy: killed -> launchd brings it back with a new pid
+        kill(pid_t(pid1), SIGKILL)
+        waitUntil("launchd restarts the killed server") { self.client.state(target).running && self.client.state(target).pid != pid1 }
+
+        // stop: stays down despite KeepAlive; reported as stopped, not as broken
+        try ops.stop(server)
+        sleep(3)
+        XCTAssertFalse(client.state(target).loaded)
+        let stopped = Inspector(env: env, client: client).reports(cfg)[0]
+        XCTAssertEqual(stopped.stateSummary, "stopped")
+        XCTAssertFalse(stopped.checks.contains { $0.name == "state" && $0.level == .fail })
+
+        // start again, then restart gives a new pid
+        let started = try ops.start(server)
+        XCTAssertTrue(started.running, started.summary)
+        let pid2 = try XCTUnwrap(started.pid)
+        let restarted = try ops.restart(server)
+        XCTAssertTrue(restarted.running, restarted.summary)
+        let pid3 = try XCTUnwrap(restarted.pid)
+        XCTAssertNotEqual(pid2, pid3)
+
+        // healthy so far: the health-check job must not have touched it
+        let hcTarget = env.serviceTarget(.user, label + ".healthcheck")
+        waitUntil("first health check") { (self.client.state(hcTarget).runs ?? 0) >= 1 }
+        XCTAssertEqual(client.state(target).pid, pid3)
+
+        // unhealthy while the process is alive -> restarted by the health check, logged in the server's log
+        try FileManager.default.removeItem(atPath: dir + "/healthy")
+        waitUntil("health check restarts the hung server", timeout: 30) { self.client.state(target).running && self.client.state(target).pid != pid3 }
+        waitUntil("restart logged") { ((try? String(contentsOfFile: self.dir + "/server.log", encoding: .utf8)) ?? "").contains("healthcheck failed 1x, restarting \(self.label)") }
+        let hc = Inspector(env: env, client: client).reports(cfg)[1]
+        XCTAssertTrue(hc.checks.contains { $0.name == "state" && $0.message.contains("FAILED") }, "\(hc.checks)")
     }
 }

@@ -328,3 +328,104 @@ final class PlannerTests: XCTestCase {
         XCTAssertTrue(r.checks.contains { $0.name == "privacy" && $0.level == .warn })
     }
 }
+
+final class ServerFeatureTests: XCTestCase {
+    let yaml = """
+    version: 1
+    open_command: code --goto "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN"
+    services:
+      - domain: user
+        enabled: true
+        open_command: |
+          "/Apps/Visual Studio Code.app/bin/code" \\
+            --goto "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN"
+        healthcheck:
+          command: curl -fsS --max-time 5 http://localhost:3000/health
+          interval: 20
+        Label: com.me.api
+        ProgramArguments: [/usr/local/bin/node, ~/srv/api/server.js]
+        WorkingDirectory: ~/srv/api
+        KeepAlive: true
+        StandardOutPath: ~/Library/Logs/api.log
+        StandardErrorPath: ~/Library/Logs/api.err.log
+      - Label: com.me.once
+        Program: /bin/true
+        KeepAlive: { SuccessfulExit: false }
+        ThrottleInterval: 30
+    """
+
+    func testOpenCommandAndHealthcheckParseAndRoundTrip() throws {
+        let c = try Config.parse(yaml)
+        let api = c.services[0]
+        XCTAssertEqual(api.healthcheck, Healthcheck(command: "curl -fsS --max-time 5 http://localhost:3000/health", interval: 20, retries: 3))
+        XCTAssertTrue(c.openCommand(for: api)!.hasPrefix("\"/Apps/Visual Studio Code.app"))
+        XCTAssertEqual(c.openCommand(for: c.services[1]), "code --goto \"$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN\"")
+        XCTAssertEqual(try Config.parse(try c.yaml()), c)
+        XCTAssertNil(api.expandedPlist(home: "/h")["healthcheck"], "LaunchKit keys never leak into the plist")
+        XCTAssertThrowsError(try Config.parseService(yaml: "Label: a\nhealthcheck: {cmd: x}"))
+    }
+
+    func testRestartPolicy() throws {
+        let c = try Config.parse(yaml)
+        XCTAssertTrue(c.services[0].isLongRunning)
+        XCTAssertEqual(c.services[0].restartPolicy, "always restarted when it exits, at most once per 10 s (default ThrottleInterval)")
+        XCTAssertEqual(c.services[1].restartPolicy, "restarted when it exits with an error (not after a clean exit 0), at most once per 30 s")
+        let once = try Config.parseService(yaml: "Label: a\nProgram: /bin/true\nRunAtLoad: true")
+        XCTAssertFalse(once.isLongRunning)
+        XCTAssertTrue(once.restartPolicy.hasPrefix("never restarted"))
+    }
+
+    func testHealthcheckBecomesACompanionJobThatIsNeverSaved() throws {
+        let env = testEnv()
+        let c = try Config.parse(yaml).resolved(env)
+        XCTAssertEqual(c.services.map(\.label), ["com.me.api", "com.me.api.healthcheck", "com.me.once"])
+        XCTAssertEqual(c.resolved(env), c, "resolving twice changes nothing")
+        let h = c.services[1]
+        XCTAssertEqual(h.derivedFrom, "com.me.api")
+        XCTAssertEqual(h["StartInterval"], .int(20))
+        XCTAssertEqual(h["StandardOutPath"], .string("~/Library/Logs/api.err.log"))
+        let script = h["ProgramArguments"]!.stringArray![2]
+        XCTAssertTrue(script.contains("( curl -fsS --max-time 5 http://localhost:3000/health )"))
+        XCTAssertTrue(script.contains("/bin/launchctl kickstart -k gui/\(getuid())/com.me.api"))
+        XCTAssertEqual(h.validate().filter { $0.level >= .warn }, [])
+        XCTAssertFalse(try c.yaml().contains("com.me.api.healthcheck"))
+        XCTAssertEqual(try Config.parse(try c.yaml()), try Config.parse(yaml))
+    }
+
+    func testFilesAndOpenCommandReceivesPathLineAndColumn() throws {
+        let dir = NSTemporaryDirectory() + "lk-open-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        var env = testEnv(dir, home: dir)
+        env.configPath = dir + "/config.yaml"
+        let text = """
+        open_command: printf '%s' "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN:$LABEL" > "$HOME/opened.txt"
+        services:
+          - Label: other
+            Program: /bin/true
+          - Label: t.files
+            ProgramArguments: [/bin/sh, ~/run.sh]
+            WorkingDirectory: ~/
+            StandardOutPath: ~/a b.log
+            StandardErrorPath: ~/a b.log
+        """
+        try text.write(toFile: env.configPath, atomically: true, encoding: .utf8)
+        let config = try Config.load(path: env.configPath)
+        let s = config.services[1]
+        let ops = Ops(env: env, client: FakeLaunchctl())
+        XCTAssertEqual(ops.files(s).map(\.title), ["config", "plist", "log", "script", "working directory"])
+        XCTAssertEqual(ops.files(s)[2].path, dir + "/a b.log")
+
+        try "one\ntwo\nthree\n".write(toFile: dir + "/a b.log", atomically: true, encoding: .utf8)
+        try ops.open(dir + "/a b.log", service: s, config: config)
+        XCTAssertEqual(try String(contentsOfFile: dir + "/opened.txt", encoding: .utf8), "\(dir)/a b.log:3:1:t.files", "logs open at their last line")
+
+        try ops.open(env.configPath, service: s, config: config)
+        XCTAssertEqual(try String(contentsOfFile: dir + "/opened.txt", encoding: .utf8), "\(env.configPath):5:1:t.files", "config opens at the service's Label")
+
+        XCTAssertThrowsError(try ops.open(dir + "/missing", service: s, config: config))
+        var failing = config
+        failing.openCommand = "echo nope >&2; exit 3"
+        XCTAssertThrowsError(try ops.open(env.configPath, service: s, config: failing)) { XCTAssertTrue("\($0)".contains("nope")) }
+    }
+}

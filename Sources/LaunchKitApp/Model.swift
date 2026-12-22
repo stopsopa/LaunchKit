@@ -67,7 +67,7 @@ final class Model: ObservableObject {
             return snap
         }
         do {
-            let config = try Config.load(path: env.configPath)
+            let config = try Config.load(path: env.configPath).resolved(env)
             let inspector = Inspector(env: env)
             snap.config = config
             snap.rows = inspector.reports(config).map(Row.init)
@@ -159,12 +159,20 @@ final class Model: ObservableObject {
 
     func setEnabled(_ label: String, _ enabled: Bool) {
         guard let i = config.services.firstIndex(where: { $0.label == label }), config.services[i].enabled != enabled else { return }
+        if let parent = config.services[i].derivedFrom {
+            errorMessage = "\(label) is generated from the healthcheck of \(parent). Switch \(parent) instead, or remove its `healthcheck:` key."
+            return
+        }
         var next = config
         next.services[i].enabled = enabled
         commit(next, what: enabled ? "Enable \(label)" : "Disable \(label)", syncLabel: label)
     }
 
     func remove(_ label: String) {
+        if let parent = config.service(label)?.derivedFrom {
+            errorMessage = "\(label) is generated. Remove the `healthcheck:` key from \(parent) instead."
+            return
+        }
         var next = config
         next.services.removeAll { $0.label == label }
         commit(next, what: "Remove \(label)", syncLabel: nil)
@@ -182,24 +190,26 @@ final class Model: ObservableObject {
             } else {
                 next.services.append(s)
             }
-            let dup = next.validate().filter { $0.level == .fail }
+            let dup = next.resolved(env).validate().filter { $0.level == .fail }
             if !dup.isEmpty { return dup.map(\.message).joined(separator: "\n") }
             // A renamed Label leaves the old plist behind as an orphan, so sync everything.
-            commit(next, what: "Save \(s.label)", syncLabel: original != nil && original != s.label ? nil : s.label)
+            // Everything is synced: a renamed Label or a removed healthcheck leaves an orphan plist behind.
+            commit(next, what: "Save \(s.label)", syncLabel: nil)
             return nil
         } catch {
             return "\(error)"
         }
     }
 
-    private func commit(_ next: Config, what: String, syncLabel: String?) {
+    private func commit(_ edited: Config, what: String, syncLabel: String?) {
         let cli = cliPath
         perform(what) { env in
-            try next.save(path: env.configPath)
+            try edited.save(path: env.configPath)
+            let next = edited.resolved(env)
             let inspector = Inspector(env: env)
             let reports = inspector.reports(next)
             let orphans = inspector.orphans(next)
-            let only = syncLabel.map { Set([$0]) }
+            let only = syncLabel.map { Set([$0, $0 + Service.healthcheckSuffix]) }
             try Executor(env: env).execute(Planner.plan(reports: reports, orphans: orphans, env: env, domains: [.user], only: only), config: next)
             let system = Planner.plan(reports: reports, orphans: orphans, env: env, domains: [.system], only: only)
             if !system.isEmpty {

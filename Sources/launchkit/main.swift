@@ -16,7 +16,7 @@ struct Common: ParsableArguments {
         guard FileManager.default.fileExists(atPath: env.configPath) else {
             throw Failure("no config at \(env.configPath) — create it with `launchkit init`")
         }
-        return (env, try Config.load(path: env.configPath))
+        return (env, try Config.load(path: env.configPath).resolved(env))
     }
 
     func service(_ label: String, in config: Config) throws -> Service {
@@ -73,6 +73,7 @@ struct LaunchKit: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "launchkit",
         abstract: "Run scripts at login or boot through launchd, driven by one config file.",
+        version: BuildInfo.label,
         subcommands: [Status.self, CheckCmd.self, Sync.self, Enable.self, Disable.self, Start.self, Stop.self, Restart.self, Run.self, Logs.self, Files.self, Open.self, Simulate.self, PlistCmd.self, Init.self],
         defaultSubcommand: Status.self
     )
@@ -194,9 +195,11 @@ struct Sync: ParsableCommand {
 func setEnabled(_ enabled: Bool, label: String, common: Common) throws {
     var (env, config) = try common.load()
     guard let i = config.services.firstIndex(where: { $0.label == label }) else { _ = try common.service(label, in: config); return }
+    if let parent = config.services[i].derivedFrom { throw Failure("\(label) is generated from the healthcheck of \(parent); enable/disable \(parent), or remove its `healthcheck:` key") }
     if config.services[i].enabled != enabled {
         config.services[i].enabled = enabled
         try config.save(path: env.configPath)
+        config = config.resolved(env)
         print("config: \(label) enabled: \(enabled)  (previous file kept as config.yaml.bak)")
     }
     let s = config.services[i]
@@ -205,7 +208,7 @@ func setEnabled(_ enabled: Bool, label: String, common: Common) throws {
         return
     }
     let inspector = Inspector(env: env)
-    let plan = Planner.plan(reports: inspector.reports(config), orphans: [], env: env, domains: [s.domain], only: [label])
+    let plan = Planner.plan(reports: inspector.reports(config), orphans: [], env: env, domains: [s.domain], only: [label, label + Service.healthcheckSuffix])
     try Executor(env: env, log: { print("  " + $0) }).execute(plan, config: config)
     print("\(label): \(enabled ? "enabled" : "disabled")")
 }

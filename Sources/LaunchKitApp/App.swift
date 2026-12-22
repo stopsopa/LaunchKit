@@ -91,6 +91,8 @@ struct ContentView: View {
                 Text(model.status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 Text(model.env.abbreviate(model.env.configPath)).font(.callout.monospaced()).foregroundStyle(.tertiary)
+                Text(BuildInfo.label).font(.callout.monospaced()).foregroundStyle(.tertiary)
+                    .help("v… = a released build, otherwise the commit it was built from")
             }.padding(.horizontal, 10).padding(.vertical, 5).background(.bar)
         }
         .toolbar {
@@ -178,6 +180,8 @@ struct ContentView: View {
     }
 
     func edit(_ label: String) {
+        // A generated health-check job is edited through the service it belongs to.
+        let label = model.config.service(label)?.derivedFrom ?? label
         guard let s = model.config.service(label), let yaml = try? Config.yaml(for: s) else { return }
         editor = EditorTarget(original: label, yaml: yaml)
     }

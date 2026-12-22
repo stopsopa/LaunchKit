@@ -26,6 +26,22 @@ public struct Issue: Equatable {
     }
 }
 
+/// launchd only notices a process that exits. This catches one that is alive but not answering.
+public struct Healthcheck: Equatable {
+    /// Shell command; exit 0 = healthy.
+    public var command: String
+    /// Seconds between checks.
+    public var interval: Int
+    /// Consecutive failures (5 s apart) before the service is restarted.
+    public var retries: Int
+
+    public init(command: String, interval: Int = 30, retries: Int = 3) {
+        self.command = command
+        self.interval = interval
+        self.retries = retries
+    }
+}
+
 /// One entry of `services:`. PascalCase keys are launchd plist keys (kept verbatim in `plist`),
 /// lowercase keys belong to LaunchKit.
 public struct Service: Equatable {
@@ -34,14 +50,53 @@ public struct Service: Equatable {
     public var description: String?
     /// Shell command used by "Open" for this service's files; overrides the top-level one.
     public var openCommand: String?
+    public var healthcheck: Healthcheck?
+    /// Set on the companion job generated from another service's `healthcheck:`; never written to config.
+    public var derivedFrom: String?
     public var plist: [Value.Pair]
 
-    public init(domain: Domain = .user, enabled: Bool = true, description: String? = nil, plist: [Value.Pair], openCommand: String? = nil) {
+    public init(domain: Domain = .user, enabled: Bool = true, description: String? = nil, plist: [Value.Pair],
+                openCommand: String? = nil, healthcheck: Healthcheck? = nil, derivedFrom: String? = nil) {
         self.domain = domain
         self.enabled = enabled
         self.description = description
         self.plist = plist
         self.openCommand = openCommand
+        self.healthcheck = healthcheck
+        self.derivedFrom = derivedFrom
+    }
+
+    public static let healthcheckSuffix = ".healthcheck"
+
+    /// The launchd job that implements `healthcheck:`: runs the command every `interval` seconds and
+    /// restarts the service (`launchctl kickstart -k`) after `retries` consecutive failures.
+    public func healthcheckService(target: String) -> Service? {
+        guard let h = healthcheck, derivedFrom == nil else { return nil }
+        let script = """
+        /bin/launchctl print \(target) >/dev/null 2>&1 || exit 0
+        i=0
+        while [ $i -lt \(h.retries) ]; do
+          if ( \(h.command) ) >/dev/null 2>&1; then exit 0; fi
+          i=$((i+1))
+          if [ $i -lt \(h.retries) ]; then sleep 5; fi
+        done
+        echo "$(date '+%Y-%m-%d %H:%M:%S') healthcheck failed \(h.retries)x, restarting \(label)"
+        /bin/launchctl kickstart -k \(target)
+        exit 1
+        """
+        var plist: [Value.Pair] = [
+            .init("Label", .string(label + Service.healthcheckSuffix)),
+            .init("ProgramArguments", .array([.string("/bin/sh"), .string("-c"), .string(script)])),
+            .init("StartInterval", .int(h.interval)),
+        ]
+        // Restart events go to the service's own log, where you would look for them.
+        if let log = self["StandardErrorPath"] ?? self["StandardOutPath"] {
+            plist.append(.init("StandardOutPath", log))
+            plist.append(.init("StandardErrorPath", log))
+        }
+        return Service(domain: domain, enabled: enabled,
+                       description: "Health check for \(label), generated from its `healthcheck:` key. Last exit code 0 = healthy.",
+                       plist: plist, openCommand: openCommand, derivedFrom: label)
     }
 
     /// launchd keeps it alive (a server), as opposed to a job that runs once per trigger.
@@ -71,6 +126,7 @@ public struct Service: Equatable {
             }
             return "restarted when " + conds.joined(separator: " and ") + ", at most once per \(throttle)"
         default:
+            if case .int(let n)? = self["StartInterval"] { return "runs every \(n) s" }
             return "never restarted: runs once per trigger (add KeepAlive for a server)"
         }
     }
@@ -153,6 +209,11 @@ public struct Service: Equatable {
         if self["Disabled"] != nil {
             issues.append(Issue(.warn, "Disabled: use the lowercase `enabled:` key instead, launchd's override database ignores this"))
         }
+        if let h = healthcheck {
+            if h.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { issues.append(Issue(.fail, "healthcheck.command must not be empty")) }
+            if h.interval < 5 { issues.append(Issue(.fail, "healthcheck.interval must be at least 5 seconds")) }
+            if h.retries < 1 { issues.append(Issue(.fail, "healthcheck.retries must be at least 1")) }
+        }
         if domain == .user && self["UserName"] != nil {
             issues.append(Issue(.warn, "UserName is ignored for domain: user"))
         }
@@ -170,6 +231,18 @@ public struct Config: Equatable {
         self.version = version
         self.services = services
         self.openCommand = openCommand
+    }
+
+    /// Config plus the companion jobs generated from `healthcheck:`. Idempotent. This is what gets
+    /// inspected and synced; `save`/`yaml` always write only the services you defined.
+    public func resolved(_ env: Env) -> Config {
+        var out = self
+        out.services = []
+        for s in services where s.derivedFrom == nil {
+            out.services.append(s)
+            if let h = s.healthcheckService(target: env.serviceTarget(s.domain, s.label)) { out.services.append(h) }
+        }
+        return out
     }
 
     public func openCommand(for service: Service) -> String? {
@@ -257,8 +330,20 @@ public struct Config: Equatable {
             case "open_command":
                 guard let s = pair.value.stringValue else { throw ConfigError("\(at): open_command must be a string") }
                 service.openCommand = s
+            case "healthcheck":
+                guard case .dict(let fields) = pair.value else { throw ConfigError("\(at): healthcheck must be a mapping with `command`") }
+                var h = Healthcheck(command: "")
+                for f in fields {
+                    switch (f.key, f.value) {
+                    case ("command", .string(let c)): h.command = c
+                    case ("interval", .int(let n)): h.interval = n
+                    case ("retries", .int(let n)): h.retries = n
+                    default: throw ConfigError("\(at): healthcheck.\(f.key) is unknown or has the wrong type (command: string, interval: seconds, retries: count)")
+                    }
+                }
+                service.healthcheck = h
             default:
-                throw ConfigError("\(at): unknown key `\(pair.key)` (launchd keys are PascalCase; LaunchKit keys are domain, enabled, description, open_command)")
+                throw ConfigError("\(at): unknown key `\(pair.key)` (launchd keys are PascalCase; LaunchKit keys are domain, enabled, description, open_command, healthcheck)")
             }
         }
         return service
@@ -302,7 +387,7 @@ public struct Config: Equatable {
     public func yaml() throws -> String {
         var top: [(Node, Node)] = [(Node("version"), Node(String(version)))]
         if let c = openCommand { top.append((Node("open_command"), Config.node(for: .string(c)))) }
-        top.append((Node("services"), Node(services.map { Config.node(for: $0) }, Tag(.seq), .block)))
+        top.append((Node("services"), Node(services.filter { $0.derivedFrom == nil }.map { Config.node(for: $0) }, Tag(.seq), .block)))
         return try Yams.serialize(node: Node(top, Tag(.map), .block), indent: 2, width: -1, allowUnicode: true)
     }
 
@@ -317,6 +402,11 @@ public struct Config: Equatable {
         ]
         if let d = s.description { pairs.append((Node("description"), node(for: .string(d)))) }
         if let c = s.openCommand { pairs.append((Node("open_command"), node(for: .string(c)))) }
+        if let h = s.healthcheck {
+            pairs.append((Node("healthcheck"), node(for: .dict([
+                .init("command", .string(h.command)), .init("interval", .int(h.interval)), .init("retries", .int(h.retries)),
+            ]))))
+        }
         for p in s.plist { pairs.append((Node(p.key), node(for: p.value))) }
         return Node(pairs, Tag(.map), .block)
     }

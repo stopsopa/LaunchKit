@@ -94,6 +94,12 @@ public struct Inspector {
         let issues = s.validate()
         for i in issues { checks.append(Check("config", i.level, i.message)) }
         if !issues.contains(where: { $0.level >= .warn }) { checks.append(Check("config", .ok, "valid")) }
+        if let parent = s.derivedFrom { checks.append(Check("config", .info, "generated from the `healthcheck:` key of \(parent); edit it there")) }
+        if let h = s.healthcheck {
+            checks.append(Check("healthcheck", .info, "every \(h.interval) s: `\(h.command)`; restart after \(h.retries) failures. Result: see \(s.label + Service.healthcheckSuffix)"))
+        } else if s.isLongRunning {
+            checks.append(Check("healthcheck", .info, "none: launchd restarts this only when the process exits, not when it hangs. Add `healthcheck:` to cover that"))
+        }
 
         // in sync
         var sync = SyncState.missing
@@ -167,6 +173,10 @@ public struct Inspector {
                     : Check("state", .fail, "not loaded in \(env.domainTarget(s.domain))"))
             } else if job.running {
                 checks.append(Check("state", .ok, "running" + (job.pid.map { ", pid \($0)" } ?? "") + ", started \(job.runs ?? 0)× since load"))
+            } else if s.derivedFrom != nil, let code = job.lastExit, code != 0 {
+                checks.append(Check("state", .warn, "last health check FAILED and \(s.derivedFrom!) was restarted (checks run: \(job.runs ?? 0))"))
+            } else if s.derivedFrom != nil, (job.runs ?? 0) > 0 {
+                checks.append(Check("state", .ok, "healthy at the last check (checks run since load: \(job.runs ?? 0))"))
             } else if s.isLongRunning {
                 checks.append(Check("state", .warn, "not running right now although launchd keeps it alive (started \(job.runs ?? 0)×, last exit code \(job.lastExit.map(String.init) ?? "-")). If it keeps exiting it is crash-looping: see Logs"))
             } else if let code = job.lastExit, code != 0 {

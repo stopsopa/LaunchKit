@@ -1,5 +1,21 @@
 import Foundation
 
+/// The version of the bundle this binary sits in, written there by scripts/build-app.sh:
+/// "v0.2.0" for a released build, the commit hash for any other, "dev" outside of a bundle.
+public enum BuildInfo {
+    public static var label: String {
+        var candidates: [URL] = [Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")]
+        if let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+            // the CLI lives in LaunchKit.app/Contents/Resources/
+            candidates.append(exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist"))
+        }
+        for url in candidates {
+            if let d = NSDictionary(contentsOf: url), let label = d["LaunchKitVersionLabel"] as? String { return label }
+        }
+        return "dev"
+    }
+}
+
 /// Where things live. Everything is overridable so tests never touch the real directories.
 public struct Env {
     public var home: String
