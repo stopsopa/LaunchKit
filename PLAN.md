@@ -171,7 +171,7 @@ simulated, so one real reboot remains the final acceptance check.
 
 ## Phases
 
-1. `PLAN.md`, Swift package skeleton, `Makefile` (`build`, `test`, `app` bundle, `install`).
+1. `PLAN.md`, Swift package skeleton, build scripts (`scripts/`, driven by `xx`).
 2. Core: config model, YAML, `~` expansion, validation, plist generator, semantic diff; unit tests.
 3. `LaunchctlClient`, checks, sync planner; CLI `status / check / sync / enable / disable` for the user domain; integration tests.
 4. `run`, `logs`, `simulate login`.
@@ -182,7 +182,7 @@ simulated, so one real reboot remains the final acceptance check.
 
 ## Verification
 
-- `make test` green.
+- `xx test` green.
 - With the ssh-add service in config: `launchkit check` all green; hand-edit the plist → "differs";
   `sync` → green again; `chmod 666` it → permissions check red.
 - Toggle a service off in the GUI, quit, log out/in: it did not run. Toggle on: it runs.
@@ -193,3 +193,19 @@ simulated, so one real reboot remains the final acceptance check.
 - Exact error when a job is disabled in Login Items on macOS 26, and whether
   `launchctl print-disabled` reflects that toggle.
 - How much of the loaded job `launchctl print` exposes for the "loaded matches file" check.
+
+## Added after the first build
+
+- **Servers.** Restart policy is launchd's `KeepAlive` (1:1, nothing invented). Start / Stop / Restart in
+  CLI and app. Stop unloads the job, because a kept-alive job cannot be stopped any other way; the On
+  switch stays the permanent control.
+- **Health checks.** launchd watches only the process: it restarts what exits, never what hangs. The
+  optional `healthcheck:` key generates a companion launchd job (`<Label>.healthcheck`, `StartInterval`)
+  which restarts the service after N failed checks. Still nothing of LaunchKit running.
+- **Files and `open_command`.** Every file of a service has Open / Open in Finder; `open_command`
+  (top level or per service) decides how Open shows a file, with path, line and column injected.
+- **`xx.ts` and the release pipeline** (release-please, see `RELEASE.md`) replace the Makefile.
+- Answered from "To verify": `launchctl print-disabled` lists `"label" => disabled|enabled`, and
+  `launchctl print` exposes program, arguments and stdout/stderr paths, enough for the
+  "loaded matches file" check. Still open: the exact error when an item is switched off in Login Items.
+- Not done: `make test-vm` (boot tests in a VM), log rotation.
