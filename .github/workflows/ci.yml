@@ -1,0 +1,36 @@
+# Checks of every push to a branch other than main and of every pull request: tests + build of the app.
+name: ci
+
+on:
+  pull_request:
+    # Not for the release pull request of release-please, which changes only these files.
+    # It is opened by GitHub Actions, and GitHub holds the workflows of such a pull request
+    # with "awaiting approval from a maintainer" after every update of it. It has nothing to
+    # check: the code was checked before, and job "build" of release.yml tests it again.
+    paths-ignore:
+      - CHANGELOG.md
+      - version.txt
+      - .release-please-manifest.json
+  push:
+    branches-ignore:
+      - main
+      - "release-please--**"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-26
+    # the whole job takes about 3 minutes, the default limit is 6 hours
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # with a time limit: says which test hangs instead of running for hours
+      - name: tests
+        run: /bin/bash scripts/test-ci.sh
+
+      - name: build the app
+        run: /bin/bash scripts/build-app.sh
