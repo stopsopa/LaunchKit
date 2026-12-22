@@ -1,0 +1,330 @@
+import XCTest
+@testable import LaunchKitCore
+
+let sshYaml = """
+version: 1
+services:
+  - domain: user
+    enabled: true
+    description: |
+      Adds key to ssh-agent.
+      Uses --apple-use-keychain once.
+    Label: com.szdz.ssh-add-gits-encryption
+    ProgramArguments:
+      - /bin/bash
+      - ~/.ssh/ssh-add-gits-encryption.sh
+    RunAtLoad: true
+    StartOnMount: true
+    StandardOutPath: ~/Library/Logs/ssh-add-gits-encryption.log
+    StandardErrorPath: ~/Library/Logs/ssh-add-gits-encryption.log
+"""
+
+func testEnv(_ dir: String = "/tmp/lk", home: String = "/Users/szdz") -> Env {
+    Env(home: home, configPath: home + "/.launchkit/config.yaml", agentsDir: dir + "/agents", daemonsDir: dir + "/daemons",
+        backupsDir: dir + "/backups", uid: getuid(), isRoot: false)
+}
+
+final class FakeLaunchctl: LaunchctlClient {
+    var loaded: [String: String] = [:]   // target -> print output
+    var disabled = ""
+    var calls: [[String]] = []
+    func launchctl(_ args: [String]) -> CmdResult {
+        calls.append(args)
+        switch args[0] {
+        case "print": return loaded[args[1]].map { CmdResult(status: 0, out: $0) } ?? CmdResult(status: 113, err: "Could not find service")
+        case "print-disabled": return CmdResult(status: 0, out: disabled)
+        default: return CmdResult(status: 0)
+        }
+    }
+}
+
+final class ConfigTests: XCTestCase {
+    func testParseSeparatesLaunchKitKeysFromPlistKeys() throws {
+        let c = try Config.parse(sshYaml)
+        XCTAssertEqual(c.services.count, 1)
+        let s = c.services[0]
+        XCTAssertEqual(s.domain, .user)
+        XCTAssertTrue(s.enabled)
+        XCTAssertEqual(s.label, "com.szdz.ssh-add-gits-encryption")
+        XCTAssertEqual(s.plist.map(\.key), ["Label", "ProgramArguments", "RunAtLoad", "StartOnMount", "StandardOutPath", "StandardErrorPath"])
+        XCTAssertEqual(s["RunAtLoad"], .bool(true))
+        XCTAssertEqual(s.validate().filter { $0.level >= .warn }, [])
+    }
+
+    func testTildeExpansionEverywhere() throws {
+        let s = try Config.parseService(yaml: """
+        Label: a.b
+        ProgramArguments: [~/bin/x, --out, ~/out, "~", not~/touched, /abs]
+        EnvironmentVariables: { A: ~/a, B: plain }
+        WatchPaths: [~/w]
+        """)
+        let d = s.expandedPlist(home: "/Users/me")
+        XCTAssertEqual(d["ProgramArguments"] as? [String], ["/Users/me/bin/x", "--out", "/Users/me/out", "/Users/me", "not~/touched", "/abs"])
+        XCTAssertEqual(d["EnvironmentVariables"] as? [String: String], ["A": "/Users/me/a", "B": "plain"])
+        XCTAssertEqual(d["WatchPaths"] as? [String], ["/Users/me/w"])
+    }
+
+    func testScalarTyping() throws {
+        let s = try Config.parseService(yaml: """
+        Label: "123"
+        Program: /bin/true
+        StartInterval: 300
+        RunAtLoad: false
+        EnvironmentVariables: { N: "5", T: "true" }
+        """)
+        XCTAssertEqual(s["Label"], .string("123"))
+        XCTAssertEqual(s["StartInterval"], .int(300))
+        XCTAssertEqual(s["RunAtLoad"], .bool(false))
+        XCTAssertEqual(s.validate().filter { $0.level == .fail }, [])
+    }
+
+    func testYamlRoundTripKeepsOrderTypesAndAmbiguousStrings() throws {
+        var c = try Config.parse(sshYaml)
+        c.services.append(try Config.parseService(yaml: """
+        domain: system
+        enabled: false
+        Label: x.y
+        Program: /bin/true
+        StartInterval: 60
+        KeepAlive: { SuccessfulExit: false }
+        EnvironmentVariables: { N: "5", T: "true", E: "", H: "~" }
+        """))
+        let again = try Config.parse(try c.yaml())
+        XCTAssertEqual(again, c)
+    }
+
+    func testErrors() {
+        XCTAssertThrowsError(try Config.parse("version: 2\nservices: []"))
+        XCTAssertThrowsError(try Config.parse("services:\n  - label: lower\n")) { e in
+            XCTAssertTrue("\(e)".contains("unknown key `label`"))
+        }
+        XCTAssertThrowsError(try Config.parse("services:\n  - domain: root\n    Label: a\n"))
+        XCTAssertThrowsError(try Config.parse("bogus: 1"))
+    }
+
+    func testValidation() throws {
+        let s = try Config.parseService(yaml: "RunAtLoad: yes\nProgramArguments: /bin/x\nFancyNewKey: 1")
+        let msgs = s.validate()
+        XCTAssertTrue(msgs.contains(Issue(.fail, "Label is required")))
+        XCTAssertTrue(msgs.contains { $0.level == .fail && $0.message.hasPrefix("RunAtLoad must be true or false") })
+        XCTAssertTrue(msgs.contains { $0.level == .fail && $0.message.hasPrefix("ProgramArguments must be a list of strings") })
+        XCTAssertTrue(msgs.contains { $0.level == .info && $0.message.hasPrefix("FancyNewKey") })
+
+        let dup = try Config.parse("services:\n  - {Label: a, Program: /bin/true}\n  - {Label: a, Program: /bin/true}")
+        XCTAssertEqual(dup.validate().count, 1)
+    }
+}
+
+final class PlistTests: XCTestCase {
+    /// The generated plist must equal the hand-written one this project started from.
+    func testGeneratesTheOriginalHandWrittenPlist() throws {
+        let s = try Config.parse(sshYaml).services[0]
+        let xml = try PlistGenerator.generate(s, env: testEnv())
+        let parsed = try PropertyListSerialization.propertyList(from: Data(xml.utf8), options: [], format: nil) as! NSDictionary
+        let original: NSDictionary = [
+            "Label": "com.szdz.ssh-add-gits-encryption",
+            "ProgramArguments": ["/bin/bash", "/Users/szdz/.ssh/ssh-add-gits-encryption.sh"],
+            "RunAtLoad": true,
+            "StartOnMount": true,
+            "StandardOutPath": "/Users/szdz/Library/Logs/ssh-add-gits-encryption.log",
+            "StandardErrorPath": "/Users/szdz/Library/Logs/ssh-add-gits-encryption.log",
+        ]
+        XCTAssertEqual(parsed, original)
+        XCTAssertTrue(xml.contains(PlistGenerator.marker))
+        XCTAssertTrue(xml.contains("~/.launchkit/config.yaml"))
+        XCTAssertTrue(xml.contains("Uses - -apple-use-keychain once."), "double dash must be defused inside an XML comment")
+        XCTAssertFalse(xml.contains("~/.ssh"))
+    }
+
+    func testDiff() throws {
+        let s = try Config.parse(sshYaml).services[0]
+        let expected = s.expandedPlist(home: "/Users/szdz")
+        XCTAssertEqual(PlistGenerator.diff(expected: expected, actual: expected as NSDictionary), [])
+        var changed = expected
+        changed["RunAtLoad"] = false
+        changed["Extra"] = "x"
+        changed.removeValue(forKey: "StartOnMount")
+        let d = PlistGenerator.diff(expected: expected, actual: changed as NSDictionary)
+        XCTAssertEqual(d, [
+            "Extra: only in plist (\"x\")",
+            "RunAtLoad: config true ≠ plist false",
+            "StartOnMount: missing in plist (config: true)",
+        ])
+    }
+}
+
+final class LaunchctlParsingTests: XCTestCase {
+    func testParsePrint() {
+        let out = """
+        gui/503/com.x = {
+        \tactive count = 0
+        \tpath = /Users/szdz/Library/LaunchAgents/com.x.plist
+        \tstate = not running
+
+        \tprogram = /bin/bash
+        \targuments = {
+        \t\t/bin/bash
+        \t\t/Users/szdz/a b.sh
+        \t}
+
+        \tstdout path = /tmp/o.log
+        \tstderr path = /tmp/e.log
+        \truns = 72
+        \tlast exit code = 0
+        \tresource coalition = {
+        \t\tstate = active
+        \t}
+        }
+        """
+        let s = JobState.parse(out)
+        XCTAssertTrue(s.loaded)
+        XCTAssertFalse(s.running)
+        XCTAssertEqual(s.arguments, ["/bin/bash", "/Users/szdz/a b.sh"])
+        XCTAssertEqual(s.runs, 72)
+        XCTAssertEqual(s.lastExit, 0)
+        XCTAssertEqual(s.stdoutPath, "/tmp/o.log")
+        XCTAssertEqual(s.stderrPath, "/tmp/e.log")
+
+        let never = JobState.parse("x = {\n\tstate = running\n\tpid = 41\n\truns = 1\n\tlast exit code = (never exited)\n}")
+        XCTAssertTrue(never.running)
+        XCTAssertEqual(never.pid, 41)
+        XCTAssertNil(never.lastExit)
+    }
+
+    func testParseDisabled() {
+        let out = "disabled services = {\n\t\"a.b\" => disabled\n\t\"c.d\" => enabled\n\t\"old\" => true\n\t\"old2\" => false\n}\n"
+        XCTAssertEqual(parseDisabled(out), ["a.b", "old"])
+    }
+}
+
+final class PlannerTests: XCTestCase {
+    var dir = ""
+    var env: Env!
+    let fake = FakeLaunchctl()
+
+    override func setUp() {
+        dir = NSTemporaryDirectory() + "lk-plan-" + UUID().uuidString
+        try! FileManager.default.createDirectory(atPath: dir + "/agents", withIntermediateDirectories: true)
+        env = testEnv(dir, home: dir)
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(atPath: dir) }
+
+    func service(enabled: Bool = true) -> Service {
+        Service(enabled: enabled, plist: [
+            .init("Label", .string("t.one")),
+            .init("ProgramArguments", .array([.string("/bin/sh"), .string("-c"), .string("true")])),
+        ])
+    }
+
+    func plan(_ config: Config) -> [PlanItem] {
+        let i = Inspector(env: env, client: fake)
+        return Planner.plan(reports: i.reports(config), orphans: i.orphans(config), env: env)
+    }
+
+    func printOutput(_ args: [String]) -> String {
+        "x = {\n\tstate = not running\n\targuments = {\n" + args.map { "\t\t\($0)\n" }.joined() + "\t}\n\truns = 1\n\tlast exit code = 0\n}"
+    }
+
+    func testNewServiceIsWrittenAndLoaded() {
+        let p = plan(Config(services: [service()]))
+        XCTAssertEqual(p.map(\.actions), [[.write(label: "t.one"), .bootstrap(domainTarget: env.domainTarget(.user), path: dir + "/agents/t.one.plist")]])
+    }
+
+    func testInSyncAndLoadedNeedsNothing() throws {
+        let s = service()
+        try PlistGenerator.generate(s, env: env).write(toFile: env.plistPath(s), atomically: true, encoding: .utf8)
+        chmod(env.plistPath(s), 0o644)
+        fake.loaded[env.serviceTarget(.user, "t.one")] = printOutput(["/bin/sh", "-c", "true"])
+        XCTAssertEqual(plan(Config(services: [s])), [])
+    }
+
+    func testChangedConfigReloads() throws {
+        let s = service()
+        let path = env.plistPath(s)
+        try PlistGenerator.generate(s, env: env).write(toFile: path, atomically: true, encoding: .utf8)
+        let target = env.serviceTarget(.user, "t.one")
+        fake.loaded[target] = printOutput(["/bin/sh", "-c", "true"])
+        var changed = s
+        changed.plist.append(.init("RunAtLoad", .bool(true)))
+        XCTAssertEqual(plan(Config(services: [changed])).first?.actions,
+                       [.write(label: "t.one"), .bootout(target: target), .bootstrap(domainTarget: env.domainTarget(.user), path: path)])
+    }
+
+    func testStaleLoadedDefinitionReloadsWithoutRewriting() throws {
+        let s = service()
+        let path = env.plistPath(s)
+        try PlistGenerator.generate(s, env: env).write(toFile: path, atomically: true, encoding: .utf8)
+        let target = env.serviceTarget(.user, "t.one")
+        fake.loaded[target] = printOutput(["/bin/sh", "-c", "false"])
+        XCTAssertEqual(plan(Config(services: [s])).first?.actions,
+                       [.bootout(target: target), .bootstrap(domainTarget: env.domainTarget(.user), path: path)])
+    }
+
+    func testBadPermissionsAreFixedAndReloaded() throws {
+        let s = service()
+        let path = env.plistPath(s)
+        try PlistGenerator.generate(s, env: env).write(toFile: path, atomically: true, encoding: .utf8)
+        chmod(path, 0o666)
+        let p = plan(Config(services: [s]))
+        XCTAssertEqual(p.first?.actions, [.fixPermissions(path: path, domain: .user), .bootstrap(domainTarget: env.domainTarget(.user), path: path)])
+    }
+
+    func testDisabledServiceIsUnloadedAndDisabled() throws {
+        let s = service(enabled: false)
+        let path = env.plistPath(s)
+        try PlistGenerator.generate(s, env: env).write(toFile: path, atomically: true, encoding: .utf8)
+        let target = env.serviceTarget(.user, "t.one")
+        fake.loaded[target] = printOutput(["/bin/sh", "-c", "true"])
+        XCTAssertEqual(plan(Config(services: [s])).first?.actions, [.bootout(target: target), .disable(target: target)])
+        fake.loaded = [:]
+        fake.disabled = "\t\"t.one\" => disabled\n"
+        XCTAssertEqual(plan(Config(services: [s])), [])
+        // and back on
+        XCTAssertEqual(plan(Config(services: [service()])).first?.actions,
+                       [.enable(target: target), .bootstrap(domainTarget: env.domainTarget(.user), path: path)])
+    }
+
+    func testUnmarkedPlistIsBackedUpBeforeAdoption() throws {
+        let s = service()
+        let path = env.plistPath(s)
+        let data = try PropertyListSerialization.data(fromPropertyList: s.expandedPlist(home: env.home), format: .xml, options: 0)
+        FileManager.default.createFile(atPath: path, contents: data)
+        fake.loaded[env.serviceTarget(.user, "t.one")] = printOutput(["/bin/sh", "-c", "true"])
+        // identical content: adopt without reloading
+        XCTAssertEqual(plan(Config(services: [s])).first?.actions, [.backup(path: path), .write(label: "t.one")])
+    }
+
+    func testOrphansAreRemovedButForeignPlistsAreNeverTouched() throws {
+        let s = service()
+        try PlistGenerator.generate(s, env: env).write(toFile: env.plistPath(s), atomically: true, encoding: .utf8)
+        let foreign = dir + "/agents/com.dropbox.agent.plist"
+        let data = try PropertyListSerialization.data(fromPropertyList: ["Label": "com.dropbox.agent"], format: .xml, options: 0)
+        FileManager.default.createFile(atPath: foreign, contents: data)
+        let target = env.serviceTarget(.user, "t.one")
+        fake.loaded[target] = printOutput(["/bin/sh", "-c", "true"])
+        let p = plan(Config(services: []))
+        XCTAssertEqual(p.count, 1)
+        XCTAssertEqual(p[0].actions, [.bootout(target: target), .remove(path: env.plistPath(s))])
+    }
+
+    func testInvalidServiceIsNeverActedOn() {
+        let bad = Service(plist: [.init("Label", .string("t.bad")), .init("RunAtLoad", .string("yes"))])
+        XCTAssertEqual(plan(Config(services: [bad])), [])
+    }
+
+    func testSystemDomainChecksRootSafety() throws {
+        let script = dir + "/s.sh"
+        FileManager.default.createFile(atPath: script, contents: Data("#!/bin/sh\n".utf8))
+        let s = Service(domain: .system, plist: [.init("Label", .string("t.sys")), .init("ProgramArguments", .array([.string("/bin/sh"), .string(script)]))])
+        let r = Inspector(env: env, client: fake).report(s, disabled: [])
+        XCTAssertTrue(r.checks.contains { $0.name == "root safety" && $0.level == .fail && $0.message.contains(script) })
+        XCTAssertFalse(r.checks.contains { $0.name == "root safety" && $0.level == .fail && $0.message.hasPrefix("/bin/sh:") })
+    }
+
+    func testPrivacyWarning() {
+        let s = Service(plist: [.init("Label", .string("t.p")), .init("ProgramArguments", .array([.string("/bin/sh"), .string("~/Documents/x.sh")]))])
+        let r = Inspector(env: env, client: fake).report(s, disabled: [])
+        XCTAssertTrue(r.checks.contains { $0.name == "privacy" && $0.level == .warn })
+    }
+}

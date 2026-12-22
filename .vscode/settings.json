@@ -1,0 +1,9 @@
+{
+  "search.exclude": {
+    "**/__linked": true
+  },
+  "files.watcherExclude": {
+    "**/__linked/**": true
+  },
+  "git.repositoryScanIgnoredFolders": ["node_modules", "__linked"]
+}
