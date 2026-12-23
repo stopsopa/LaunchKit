@@ -651,3 +651,16 @@ final class GroupingTests: XCTestCase {
         XCTAssertEqual(Inspector.grouped(Inspector(env: env, client: fake).reports(config))[0].health, "healthy")
     }
 }
+
+final class HealthTryTests: XCTestCase {
+    func testRunsOnceWithLaunchdEnvironmentAndReportsExitCodeAndOutput() {
+        let ops = Ops(env: testEnv(), client: FakeLaunchctl())
+        let ok = ops.tryHealthcheck("echo fine; echo $PATH")
+        XCTAssertTrue(ok.healthy)
+        XCTAssertEqual(ok.output, "fine\n/usr/bin:/bin:/usr/sbin:/sbin")
+        let bad = ops.tryHealthcheck("echo broken >&2; exit 7")
+        XCTAssertEqual(bad.exitCode, 7)
+        XCTAssertEqual(bad.output, "broken")
+        XCTAssertEqual(ops.tryHealthcheck("definitely-not-a-command-xyz").exitCode, 127)
+    }
+}

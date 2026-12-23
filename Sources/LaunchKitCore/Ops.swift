@@ -119,6 +119,24 @@ public struct Ops {
         return StartResult()
     }
 
+    public struct HealthResult: Equatable {
+        public var exitCode: Int32
+        public var output: String
+        public var seconds: Double
+        public var healthy: Bool { exitCode == 0 }
+    }
+
+    /// Runs a health-check command once, the way its launchd job would: in /bin/sh with launchd's
+    /// minimal environment, so a command which only works with the PATH of your shell fails here
+    /// too. Only the check: nothing is restarted, whatever the result.
+    public func tryHealthcheck(_ command: String) -> HealthResult {
+        let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": env.home]
+        let started = Date()
+        let r = Shell.run("/bin/sh", ["-c", "( \(command) ) 2>&1"], env: environment)
+        return HealthResult(exitCode: r.status, output: (r.out + r.err).trimmingCharacters(in: .whitespacesAndNewlines),
+                            seconds: Date().timeIntervalSince(started))
+    }
+
     // MARK: files
 
     public struct FileRef: Equatable {
