@@ -223,6 +223,8 @@ struct DetailView: View {
                         .disabled(Ops(env: model.env).logPaths(report.service).isEmpty)
                         .help("Empty the log file(s) of this service. Cannot be undone")
                 }
+                // Every tab can be copied whole, as plain text.
+                CopyButton(text: tabText, title: "Copy all")
                 Spacer()
                 Button("Sync") { model.previewSync(only: [row.id]) }
                 Button { model.control(.start, row.id) } label: { Label("Start", systemImage: "play.fill") }
@@ -250,6 +252,36 @@ struct DetailView: View {
                 if text != logText { logText = text }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
+        }
+    }
+
+    /// The content of the current tab as plain text, for the Copy button.
+    var tabText: String {
+        switch tab {
+        case 0:
+            // One "label: value" per line. A message which
+            // spans several lines is joined into one, so every entry stays a single line.
+            // Problems carry their status in front of the value (WARN / FAIL), fine ones nothing.
+            var entries = [
+                "service: \(report.label)",
+                "type: \(report.service.kindTitle)",
+                "domain: \(report.service.domain.rawValue)",
+                "enabled: \(report.service.enabled ? "yes" : "no")",
+                "plist: \(report.sync.title)",
+                "health: \(report.health ?? "-")",
+                "state: \(report.stateSummary)",
+            ]
+            for c in report.checks {
+                let message = c.message.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+                let status = c.level == .fail ? "FAIL: " : (c.level == .warn ? "WARN: " : "")
+                entries.append("\(c.name): \(status)\(message)")
+            }
+            return entries.joined(separator: "\n") + "\n"
+        case 3: return (try? PlistGenerator.generate(report.service, env: model.env)) ?? ""
+        case 4: return report.job.loaded ? report.job.raw : "Not loaded in \(model.env.domainTarget(report.service.domain))"
+        // label: absolute path, one file per line, in the order of the list
+        case 5: return Ops(env: model.env).files(report.service).map { "\($0.title): \($0.path)" }.joined(separator: "\n") + "\n"
+        default: return logText
         }
     }
 
