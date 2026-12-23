@@ -297,3 +297,29 @@ struct DetailView: View {
         }
     }
 }
+
+/// "Copy" which confirms: a small "Copied" bubble pops up above the button and goes away by
+/// itself. Without it nothing on screen says the click did anything.
+struct CopyButton: View {
+    let text: String
+    var title = "Copy"
+    @State private var copied = false
+    @State private var hide: DispatchWorkItem?
+
+    var body: some View {
+        Button(title) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+            // a second click restarts the countdown instead of closing the bubble early
+            hide?.cancel()
+            let work = DispatchWorkItem { copied = false }
+            hide = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+        }
+        .popover(isPresented: $copied, arrowEdge: .top) {
+            Label("Copied", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                .font(.callout).padding(.horizontal, 10).padding(.vertical, 6)
+        }
+    }
+}
