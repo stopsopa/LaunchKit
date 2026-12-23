@@ -116,5 +116,8 @@ One row per service: status, On switch, plist sync, permissions, state. Per serv
 
 ## Credits
 
-App icon: "product-launch-laptop" from [Streamline Freehand color icons](https://github.com/webalys-hq/streamline-vectors)
-by Streamline, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), placed on a tile by `scripts/make-icon.swift`.
+App icon: drawn by `scripts/make-icon.swift`, no source image.
+
+`Resources/icons/streamline-freehand-color-product-launch-laptop.svg` (kept in the repository, not used by the
+app): "product-launch-laptop" from [Streamline Freehand color icons](https://github.com/webalys-hq/streamline-vectors)
+by Streamline, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
