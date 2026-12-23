@@ -261,8 +261,9 @@ final class Model: ObservableObject {
 
     // MARK: files
 
-    func open(_ path: String, label: String) {
-        guard let s = config.service(label) else { return }
+    /// Files are opened in the scope of a service, with its open command (else the default app).
+    func open(_ path: String, label: String?) {
+        let s = label.flatMap { config.service($0) }
         let env = self.env, config = self.config
         Task.detached {
             do { try Ops(env: env).open(path, service: s, config: config) } catch {

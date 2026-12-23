@@ -16,6 +16,13 @@ public enum Templates {
 
     """
 
+    /// Starting point for the open command of one service: its project first, then the file.
+    public static let openCommandService = """
+    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" \\
+      --folder-uri "file://~/Workspace/my-project" \\
+      --goto "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN"
+    """
+
     public static let service = """
     domain: user          # user = on login, as you | system = on boot, as root
     enabled: true

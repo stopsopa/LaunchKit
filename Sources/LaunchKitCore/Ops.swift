@@ -153,8 +153,8 @@ public struct Ops {
     }
 
     /// Line to jump to: the end of a log, the service's entry in the config, otherwise the top.
-    func line(for path: String, service s: Service) -> Int {
-        guard let data = FileManager.default.contents(atPath: path) else { return 1 }
+    func line(for path: String, service s: Service?) -> Int {
+        guard let s, let data = FileManager.default.contents(atPath: path) else { return 1 }
         if logPaths(s).contains(path) {
             return max(1, data.reduce(0) { $1 == 0x0A ? $0 + 1 : $0 })
         }
@@ -165,11 +165,30 @@ public struct Ops {
         return 1
     }
 
-    /// Opens a file with the configured `open_command` (per service, else top-level), else with the default app.
+    /// `~/` inside an open command -> the home directory. The shell would not do it: in a command
+    /// the path is usually quoted ("~/Apps/Visual Studio Code.app/...") or part of an url
+    /// (file://~/project), and in both places a shell leaves `~` alone.
+    /// Expanded only where a path can start: at the beginning, after a space, a quote, `=`, `:` or `file://`.
+    public static func expandTilde(inCommand command: String, home: String) -> String {
+        guard let re = try? NSRegularExpression(pattern: #"(^|[\s"'=:(]|file://)~(?=/)"#, options: [.anchorsMatchLines]) else { return command }
+        let range = NSRange(command.startIndex..., in: command)
+        return re.stringByReplacingMatches(in: command, range: range, withTemplate: "$1" + NSRegularExpression.escapedTemplate(for: home))
+    }
+
+    /// Which command opens a file. Files are always opened from a service (a row of its Files
+    /// list, the config included): that service's `open_command`, typically opening the project
+    /// of the service first. A service without one: nil, the default app is used.
+    /// There is no global command on purpose: nothing is opened outside of a service.
+    public func openCommand(for path: String, service s: Service?, config: Config) -> String? {
+        guard let command = s?.openCommand, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return Ops.expandTilde(inCommand: command, home: env.home)
+    }
+
+    /// Opens a file with the configured `open_command`, else with the default app.
     /// The command runs in /bin/sh with $ABSOLUTE_PATH_TO_FILE, $LINE, $COLUMN and $LABEL set.
-    public func open(_ path: String, service s: Service, config: Config) throws {
+    public func open(_ path: String, service s: Service?, config: Config) throws {
         guard FileManager.default.fileExists(atPath: path) else { throw SyncError(message: "\(path) does not exist (yet)") }
-        guard let command = config.openCommand(for: s), !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let command = openCommand(for: path, service: s, config: config) else {
             let r = Shell.run("/usr/bin/open", [path])
             if !r.ok { throw SyncError(message: "open \(path): \(r.message)") }
             return
@@ -178,10 +197,10 @@ public struct Ops {
         environment["ABSOLUTE_PATH_TO_FILE"] = path
         environment["LINE"] = String(line(for: path, service: s))
         environment["COLUMN"] = "1"
-        environment["LABEL"] = s.label
+        environment["LABEL"] = s?.label ?? ""
         environment["HOME"] = env.home
         let r = Shell.run("/bin/sh", ["-c", command], env: environment)
-        if !r.ok { throw SyncError(message: "open_command failed (exit \(r.status)): \(r.message)") }
+        if !r.ok { throw SyncError(message: "open_command failed (exit \(r.status)): \(r.message)\n\n\(command)") }
     }
 
     public func reveal(_ path: String) throws {

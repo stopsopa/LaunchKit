@@ -572,3 +572,48 @@ final class ServiceFormTests: XCTestCase {
         XCTAssertEqual(ServiceForm.interpreter(forFile: "/bin/ls", nodePaths: []), "")
     }
 }
+
+final class OpenCommandTests: XCTestCase {
+    func testTildeIsExpandedWhereAShellWouldNot() {
+        let cmd = """
+        "~/Workspace/vscode/Visual Studio Code.app/Contents/Resources/app/bin/code" \\
+          --folder-uri "file://~/Workspace/play app" --user-data-dir=~/data \\
+          --goto "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN" ~/x a~/b ~user/c
+        """
+        XCTAssertEqual(Ops.expandTilde(inCommand: cmd, home: "/Users/me"), """
+        "/Users/me/Workspace/vscode/Visual Studio Code.app/Contents/Resources/app/bin/code" \\
+          --folder-uri "file:///Users/me/Workspace/play app" --user-data-dir=/Users/me/data \\
+          --goto "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN" /Users/me/x a~/b ~user/c
+        """)
+    }
+
+    func testEveryFileOfAServiceOpensWithItsCommandAndThereIsNoGlobalOne() throws {
+        let dir = NSTemporaryDirectory() + "lk-oc-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir + "/my project", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        var env = testEnv(dir, home: dir)
+        env.configPath = dir + "/config.yaml"
+        let text = """
+        open_command: printf 'global %s' "$ABSOLUTE_PATH_TO_FILE" > "~/opened.txt"
+        services:
+          - Label: t.own
+            open_command: printf 'own %s in %s' "$ABSOLUTE_PATH_TO_FILE" "file://~/my project" > "~/opened.txt"
+            ProgramArguments: [/bin/sh, ~/run.sh]
+          - Label: t.plain
+            ProgramArguments: [/bin/sh, ~/run.sh]
+        """
+        try text.write(toFile: env.configPath, atomically: true, encoding: .utf8)
+        FileManager.default.createFile(atPath: dir + "/run.sh", contents: Data())
+        let config = try Config.load(path: env.configPath)
+        let ops = Ops(env: env, client: FakeLaunchctl())
+        func opened() throws -> String { try String(contentsOfFile: dir + "/opened.txt", encoding: .utf8) }
+
+        try ops.open(dir + "/run.sh", service: config.services[0], config: config)
+        XCTAssertEqual(try opened(), "own \(dir)/run.sh in file://\(dir)/my project")
+        try ops.open(env.configPath, service: config.services[0], config: config)
+        XCTAssertEqual(try opened(), "own \(env.configPath) in file://\(dir)/my project", "the config too")
+        // no own command: the default app, never the old global command
+        XCTAssertNil(ops.openCommand(for: dir + "/run.sh", service: config.services[1], config: config))
+        XCTAssertNil(ops.openCommand(for: env.configPath, service: nil, config: config))
+    }
+}
