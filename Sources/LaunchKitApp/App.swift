@@ -69,6 +69,14 @@ struct ContentView: View {
                     Label(e, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(8).background(.red.opacity(0.08))
                 }
+                if !model.outOfSync.isEmpty {
+                    HStack {
+                        Label("launchd is not running what config.yaml says for: \(model.outOfSync.joined(separator: ", ")). Changes in the config take effect only after Sync.", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("Sync now…") { model.previewSync() }
+                    }.padding(.horizontal, 8).padding(.vertical, 5).background(.orange.opacity(0.10))
+                }
                 if model.configMissing {
                     VStack(spacing: 12) {
                         Text("No config at \(model.env.abbreviate(model.env.configPath))").font(.title3)

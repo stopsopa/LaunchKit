@@ -46,6 +46,18 @@ final class Model: ObservableObject {
 
     func row(_ label: String?) -> Row? { rows.first { $0.id == label } }
 
+    /// Services where launchd does not run what config.yaml says: the config was edited (by hand,
+    /// in an editor) and not synced yet, or something changed the plist. The usual reason for
+    /// "I fixed it in the config and it still fails".
+    var outOfSync: [String] {
+        guard configError == nil else { return [] }
+        let labels = Planner.plan(reports: reports, orphans: orphans, env: env, adopt: false).map { item -> String in
+            item.label.hasSuffix(Service.healthcheckSuffix) ? String(item.label.dropLast(Service.healthcheckSuffix.count)) : item.label
+        }
+        var seen = Set<String>()
+        return labels.filter { seen.insert($0).inserted }
+    }
+
     func refresh() {
         if busy { pendingRefresh = true; return }
         let env = self.env
@@ -222,8 +234,8 @@ final class Model: ObservableObject {
             let reports = inspector.reports(next)
             let orphans = inspector.orphans(next)
             let only = syncLabel.map { Set([$0, $0 + Service.healthcheckSuffix]) }
-            try Executor(env: env).execute(Planner.plan(reports: reports, orphans: orphans, env: env, domains: [.user], only: only), config: next)
-            let system = Planner.plan(reports: reports, orphans: orphans, env: env, domains: [.system], only: only)
+            try Executor(env: env).execute(Planner.plan(reports: reports, orphans: orphans, env: env, domains: [.user], only: only, adopt: false), config: next)
+            let system = Planner.plan(reports: reports, orphans: orphans, env: env, domains: [.system], only: only, adopt: false)
             if !system.isEmpty {
                 try Model.elevate(cli: cli, env: env, args: ["sync", "--system", "--yes"] + (syncLabel.map { [$0] } ?? []))
             }

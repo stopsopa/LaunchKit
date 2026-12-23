@@ -38,8 +38,12 @@ public struct SyncError: Error, CustomStringConvertible {
 
 public enum Planner {
     /// Pure: what has to happen so launchd matches the config. Empty result = everything in sync.
+    ///
+    /// `adopt: false` leaves alone a plist which already equals the config but was not written by
+    /// LaunchKit (hand-written, maybe with its own comments). Rewriting such a file is only wanted
+    /// when the user asked to sync it, not as a side effect of saving another service.
     public static func plan(reports: [ServiceReport], orphans: [Orphan], env: Env,
-                            domains: Set<Domain> = [.user, .system], only: Set<String>? = nil) -> [PlanItem] {
+                            domains: Set<Domain> = [.user, .system], only: Set<String>? = nil, adopt: Bool = true) -> [PlanItem] {
         var items: [PlanItem] = []
         for r in reports where domains.contains(r.service.domain) && (only?.contains(r.label) ?? true) {
             // Never act on a service whose config is invalid.
@@ -49,7 +53,7 @@ public enum Planner {
             let target = env.serviceTarget(s.domain, s.label)
             var actions: [Action] = []
             let contentChanged = r.sync != .inSync
-            if contentChanged || !r.marked {
+            if contentChanged || (!r.marked && adopt) {
                 if r.sync != .missing && !r.marked { actions.append(.backup(path: r.plistPath)) }
                 actions.append(.write(label: s.label))
             } else if !r.permissionsOK {

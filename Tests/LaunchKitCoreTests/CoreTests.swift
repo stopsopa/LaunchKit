@@ -293,6 +293,10 @@ final class PlannerTests: XCTestCase {
         fake.loaded[env.serviceTarget(.user, "t.one")] = printOutput(["/bin/sh", "-c", "true"])
         // identical content: adopt without reloading
         XCTAssertEqual(plan(Config(services: [s])).first?.actions, [.backup(path: path), .write(label: "t.one")])
+        // ...but only when asked to: saving another service must not rewrite a hand-written plist
+        let i = Inspector(env: env, client: fake)
+        let config = Config(services: [s])
+        XCTAssertEqual(Planner.plan(reports: i.reports(config), orphans: [], env: env, adopt: false), [])
     }
 
     func testOrphansAreRemovedButForeignPlistsAreNeverTouched() throws {
