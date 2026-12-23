@@ -66,6 +66,7 @@ mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
 cp "${BIN}/LaunchKitApp" "${APP}/Contents/MacOS/LaunchKit"
 cp "${BIN}/launchkit" "${APP}/Contents/Resources/launchkit"
 cp "${_ROOT}/Resources/Info.plist" "${APP}/Contents/Info.plist"
+cp "${_ROOT}/Resources/AppIcon.icns" "${APP}/Contents/Resources/AppIcon.icns"
 for KEY in CFBundleShortVersionString CFBundleVersion; do
   /usr/libexec/PlistBuddy -c "Set :${KEY} ${VERSION}" "${APP}/Contents/Info.plist"
 done
