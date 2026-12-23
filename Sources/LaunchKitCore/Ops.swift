@@ -252,6 +252,23 @@ public struct Ops {
         return out
     }
 
+    /// Empties the log files of a service. The files stay (launchd holds them open for appending
+    /// and keeps writing at the new end), only their content goes. Not undoable.
+    public func clearLogs(_ s: Service) throws {
+        for path in logPaths(s) where FileManager.default.fileExists(atPath: path) {
+            guard let handle = FileHandle(forWritingAtPath: path) else {
+                throw SyncError(message: "cannot write \(path) (owned by another user?)")
+            }
+            defer { try? handle.close() }
+            try handle.truncate(atOffset: 0)
+        }
+    }
+
+    /// Terminal color codes (ESC [ ... m and similar) make a log unreadable outside of a terminal.
+    public static func stripANSI(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+    }
+
     public static func tail(_ path: String, lines: Int = 200) -> String {
         guard let handle = FileHandle(forReadingAtPath: path) else { return "" }
         defer { try? handle.close() }

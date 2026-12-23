@@ -664,3 +664,20 @@ final class HealthTryTests: XCTestCase {
         XCTAssertEqual(ops.tryHealthcheck("definitely-not-a-command-xyz").exitCode, 127)
     }
 }
+
+final class LogTests: XCTestCase {
+    func testClearEmptiesTheFilesAndStripRemovesColorCodes() throws {
+        let dir = NSTemporaryDirectory() + "lk-log-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let env = testEnv(dir, home: dir)
+        let s = try Config.parseService(yaml: "Label: a.b\nProgram: /bin/true\nStandardOutPath: ~/o.log\nStandardErrorPath: ~/e.log")
+        try "out\n".write(toFile: dir + "/o.log", atomically: true, encoding: .utf8)
+        let ops = Ops(env: env, client: FakeLaunchctl())
+        try ops.clearLogs(s)   // e.log does not exist yet: not an error
+        XCTAssertEqual(try String(contentsOfFile: dir + "/o.log", encoding: .utf8), "")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir + "/e.log"))
+
+        XCTAssertEqual(Ops.stripANSI("a \u{1B}[33m>x<\u{1B}[0m \u{1B}[1;32mok\u{1B}[0m [not a code]"), "a >x< ok [not a code]")
+    }
+}

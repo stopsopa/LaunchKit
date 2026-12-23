@@ -218,6 +218,11 @@ struct DetailView: View {
                     Text("launchctl").tag(4)
                     Text("Files").tag(5)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                if tab == 1 {
+                    Button("Clear") { clearLog() }
+                        .disabled(Ops(env: model.env).logPaths(report.service).isEmpty)
+                        .help("Empty the log file(s) of this service. Cannot be undone")
+                }
                 Spacer()
                 Button("Sync") { model.previewSync(only: [row.id]) }
                 Button { model.control(.start, row.id) } label: { Label("Start", systemImage: "play.fill") }
@@ -248,12 +253,21 @@ struct DetailView: View {
         }
     }
 
+    func clearLog() {
+        do {
+            try Ops(env: model.env).clearLogs(report.service)
+            logText = ""
+        } catch {
+            model.errorMessage = "\(error)"
+        }
+    }
+
     nonisolated static func loadLog(env: Env, service: Service, tab: Int) -> String {
         let ops = Ops(env: env)
         if tab == 2 { return ops.launchdLog(label: service.label, lines: 300) }
         let paths = ops.logPaths(service)
         if paths.isEmpty { return "No StandardOutPath / StandardErrorPath in config: launchd discards this service's output.\nAdd them to see logs here." }
-        return paths.map { p in (paths.count > 1 ? "── \(env.abbreviate(p))\n" : "") + Ops.tail(p, lines: 500) }.joined(separator: "\n")
+        return paths.map { p in (paths.count > 1 ? "── \(env.abbreviate(p))\n" : "") + Ops.stripANSI(Ops.tail(p, lines: 500)) }.joined(separator: "\n")
     }
 
     var files: some View {
