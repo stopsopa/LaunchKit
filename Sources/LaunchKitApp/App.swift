@@ -55,9 +55,15 @@ struct ContentView: View {
     @State private var selection: String?
     @State private var editor: EditorTarget?
     @State private var confirmRemove: String?
+    /// Height of the bottom pane (the tabs), remembered between launches.
+    @AppStorage("detailPaneHeight") private var detailHeight = 300.0
+    @State private var dragStart: Double?
 
     var body: some View {
-        VSplitView {
+        // Own splitter instead of VSplitView: that one cannot be told where its divider is, so
+        // its position could not be remembered between launches.
+        GeometryReader { geo in
+          VStack(spacing: 0) {
             VStack(spacing: 0) {
                 if let e = model.configError {
                     Label(e, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
@@ -76,15 +82,21 @@ struct ContentView: View {
                         .foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 3)
                 }
             }
-            .frame(minHeight: 180)
+            .frame(maxHeight: .infinity)
 
-            if let row = model.row(selection) {
-                DetailView(row: row).frame(minHeight: 220)
-            } else {
-                Text("Select a service to see its checks, logs and generated plist").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).frame(minHeight: 220)
-            }
+            splitter(total: geo.size.height)
+
+            Group {
+                if let row = model.row(selection) {
+                    DetailView(row: row)
+                } else {
+                    Text("Select a service to see its checks, logs and generated plist").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }.frame(height: clampedDetail(total: geo.size.height))
+          }
         }
+        .background(WindowFrameSaver(name: "LaunchKitMainWindow"))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 8) {
                 if model.busy { ProgressView().controlSize(.small) }
@@ -142,6 +154,26 @@ struct ContentView: View {
         } message: {
             Text("The service is unloaded and its generated plist deleted. The previous config is kept as config.yaml.bak.")
         }
+    }
+
+    /// Both panes keep at least a usable height, whatever was stored and however small the window is.
+    func clampedDetail(total: CGFloat) -> CGFloat {
+        max(140, min(CGFloat(detailHeight), total - 150))
+    }
+
+    /// The bar between the list and the tabs: drag it to resize, the position is stored.
+    func splitter(total: CGFloat) -> some View {
+        Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
+            .padding(.vertical, 3).frame(maxWidth: .infinity).background(Color(nsColor: .windowBackgroundColor))
+            .contentShape(Rectangle())
+            .onHover { inside in if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { g in
+                    if dragStart == nil { dragStart = Double(clampedDetail(total: total)) }
+                    // dragging up makes the bottom pane taller
+                    detailHeight = Double(max(140, min(CGFloat((dragStart ?? 300) - g.translation.height), total - 150)))
+                }
+                .onEnded { _ in dragStart = nil })
     }
 
     var table: some View {
@@ -205,7 +237,7 @@ struct ContentView: View {
 struct DetailView: View {
     @EnvironmentObject var model: Model
     let row: Row
-    @State private var tab = 0
+    @AppStorage("detailTab") private var tab = 0
     @State private var logText = ""
 
     var report: ServiceReport { row.report }
@@ -375,4 +407,24 @@ struct CopyButton: View {
                 .font(.callout).padding(.horizontal, 10).padding(.vertical, 6)
         }
     }
+}
+
+/// Makes the window remember its size and position between launches. AppKit does the saving
+/// (UserDefaults, on every move and resize) once the window has an autosave name, which a
+/// SwiftUI scene does not give it.
+struct WindowFrameSaver: NSViewRepresentable {
+    let name: String
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        // the view has no window yet while it is being created
+        DispatchQueue.main.async {
+            guard let window = view.window else { return }
+            window.setFrameUsingName(name)
+            window.setFrameAutosaveName(name)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
