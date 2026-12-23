@@ -75,6 +75,7 @@ struct ContentView: View {
                             .foregroundStyle(.orange)
                         Spacer()
                         Button("Sync now…") { model.previewSync() }
+                            .tip("Sync now", "Shows what has to change so that launchd runs what config.yaml says, then applies it when you confirm. Until then the old definition keeps running.")
                     }.padding(.horizontal, 8).padding(.vertical, 5).background(.orange.opacity(0.10))
                 }
                 if model.configMissing {
@@ -111,21 +112,21 @@ struct ContentView: View {
                 Text(model.status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 Text(model.env.abbreviate(model.env.configPath)).font(.callout.monospaced()).foregroundStyle(.tertiary)
+                    .tip("The config", "The single source of truth: every service is defined in this file and all plists are generated from it. To open it, use Files → config of any service.")
                 Text(BuildInfo.label).font(.callout.monospaced()).foregroundStyle(.tertiary)
-                    .help("v… = a released build, otherwise the commit it was built from")
+                    .tip("Version of this build", "v1.2.3 = an official release. Five letters and digits = built locally from that commit, so it may contain changes which are not released.")
             }.padding(.horizontal, 10).padding(.vertical, 5).background(.bar)
         }
         .toolbar {
             ToolbarItemGroup {
                 Button { model.refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                    .help("Re-run all checks")
+                    .tip("Refresh", "Reads config.yaml again and re-runs every check against launchd. Changes nothing. Also happens by itself whenever you come back to this window.", shortcut: "⌘R")
                 Button { model.previewSync() } label: { Label("Sync All", systemImage: "arrow.triangle.2.circlepath") }
-                    .help("Regenerate plists from config and make launchd match")
+                    .tip("Sync All", "Makes launchd match config.yaml for every service: regenerates plists which differ, reloads what changed, loads what is enabled, removes what is no longer in the config. Shows the list of steps first, nothing happens until you press Apply.")
                 Button { model.simulateLogin() } label: { Label("Simulate Login", systemImage: "person.badge.clock") }
-                    .help("Reload every enabled user-domain service, as launchd does at login")
-                Divider()
+                    .tip("Simulate Login", "Unloads and loads again every enabled login service, which is what macOS does when you log in, then tells which ones started and how they exited. Running services are restarted. A way to test \"will it come up after a restart\" without restarting.")
                 Button { editor = EditorTarget(original: nil, yaml: "") } label: { Label("Add", systemImage: "plus") }
-                    .help("Add a service")
+                    .tip("Add Service", "Opens the form for a new script (runs once at login or boot) or a new server (kept running, restarted when it stops). It is written to config.yaml and loaded into launchd when you save.")
             }
         }
         .disabled(model.busy)
@@ -187,29 +188,47 @@ struct ContentView: View {
         Table(model.rows, selection: $selection) {
             TableColumn("") { row in
                 Image(systemName: row.report.level.symbol).foregroundStyle(row.report.level.color)
+                    .tip("Overall status", "The worst result among the checks of this service: green = all fine, blue = only notes, orange = warning, red = something is wrong. Details: tab Checks below.")
             }.width(22)
             TableColumn("On") { row in
                 Toggle("", isOn: Binding(get: { row.report.service.enabled }, set: { model.setEnabled(row.id, $0) }))
                     .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                    .tip("Enabled", "The permanent switch, written to config.yaml. Off: the service is unloaded now and not started at the next login or boot, but stays in the config. To stop it only for now, use Stop.")
             }.width(44)
-            TableColumn("Label") { row in Text(row.id).font(.body.monospaced()) }.width(min: 200, ideal: 300)
+            TableColumn("Label") { row in
+                Text(row.id).font(.body.monospaced())
+                    .tip(row.id, (row.report.service.description?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "No description. Double-click the row to edit the service.")
+            }.width(min: 200, ideal: 300)
             TableColumn("Type") { row in
-                Text(row.report.service.kindTitle).help(row.report.service.restartPolicy)
+                Text(row.report.service.kindTitle)
+                    .tip(row.report.service.isLongRunning ? "Server: kept running" : "Script: runs and exits", "Restart policy: \(row.report.service.restartPolicy).")
             }.width(84)
-            TableColumn("Domain") { row in Text(row.report.service.domain == .user ? "user · login" : "system · boot") }.width(96)
+            TableColumn("Domain") { row in
+                Text(row.report.service.domain == .user ? "user · login" : "system · boot")
+                    .tip(row.report.service.domain == .user ? "Runs at login, as you" : "Runs at boot, as root",
+                         row.report.service.domain == .user
+                         ? "Loaded when you log in. Has your Keychain, ssh-agent and GUI session. Its plist is in ~/Library/LaunchAgents."
+                         : "Loaded when the Mac starts, before anyone logs in. No Keychain, ssh-agent or GUI. Its plist is in /Library/LaunchDaemons and every change asks for an administrator password.")
+            }.width(96)
             TableColumn("Plist") { row in
                 Text(row.report.sync.title + (row.report.sync == .inSync && !row.report.marked ? " (not adopted)" : ""))
                     .foregroundStyle(row.report.sync == .inSync ? Color.primary : Color.red)
+                    .tip("Plist compared with the config", "in sync = the plist launchd reads is exactly what config.yaml generates. differs = the config was changed and not synced yet, launchd still runs the old definition. missing = not generated yet. Fix: Sync. \"not adopted\" = a hand-written plist which already matches; Sync would rewrite it with the LaunchKit header, after a backup.")
             }.width(min: 70, ideal: 120)
             TableColumn("Perms") { row in
                 Text(row.report.sync == .missing ? "–" : (row.report.permissionsOK ? "ok" : "bad"))
                     .foregroundStyle(row.report.permissionsOK ? Color.primary : Color.red)
+                    .tip("Permissions of the plist", "launchd silently refuses a plist with the wrong owner or one which others can write. ok = owner and mode are accepted. bad = Sync repairs it.")
             }.width(46)
             TableColumn("Health") { row in
                 Text(row.report.health ?? "–").foregroundStyle(row.report.healthFailing ? Color.red : Color.primary)
-                    .help(row.report.service.healthcheck.map { "every \($0.interval) s: \($0.command)" } ?? "no health check: Edit → Health check")
+                    .tip("Health check", row.report.service.healthcheck.map { "Every \($0.interval) s this command is run:\n\($0.command)\n\nExit code 0 = healthy. After \($0.retries) failures in a row the service is restarted. FAILING = the last check failed." }
+                         ?? "None. launchd restarts a server only when its process exits, never when it is alive but stopped answering. Add one in Edit → Health check (servers only).")
             }.width(min: 60, ideal: 96)
-            TableColumn("State") { row in Text(row.report.stateSummary) }.width(min: 140, ideal: 220)
+            TableColumn("State") { row in
+                Text(row.report.stateSummary)
+                    .tip("State in launchd", "running / idle = loaded, with or without a process right now. runs = how many times it was started since it was loaded (since the last login, boot or sync). last exit = exit code of the last run, 0 is success, 127 means a command was not found (usually PATH). stopped = unloaded with Stop. A server with a growing runs number is crash-looping: see Logs.")
+            }.width(min: 140, ideal: 220)
         }
         .contextMenu(forSelectionType: String.self) { ids in
             if let id = ids.first {
@@ -260,21 +279,27 @@ struct DetailView: View {
                     Text("launchctl").tag(4)
                     Text("Files").tag(5)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .tip("Views of the selected service", "Checks: everything verified about it, with explanations.\nLogs: its own output (stdout / stderr files).\nlaunchd log: what launchd itself wrote about it, for a service which never started.\nPlist: the plist generated from the config.\nlaunchctl: launchd's raw description of the loaded job.\nFiles: every file which belongs to it, to copy, open or show in Finder.")
                 if tab == 1 {
                     Button("Clear") { clearLog() }
                         .disabled(Ops(env: model.env).logPaths(report.service).isEmpty)
-                        .help("Empty the log file(s) of this service. Cannot be undone")
+                        .tip("Clear the log", "Empties the log file(s) of this service on disk, so the next run starts on a clean page. The service keeps running and writing. Cannot be undone.")
                 }
                 // Every tab can be copied whole, as plain text.
                 CopyButton(text: tabText, title: "Copy all")
+                    .tip("Copy all", "Copies the whole content of this tab as plain text. Checks and Files come as \"label: value\" lines, ready to paste into a message or an issue.")
                 Spacer()
                 Button("Sync") { model.previewSync(only: [row.id]) }
+                    .tip("Sync this service", "Makes launchd match config.yaml for this service only: regenerates its plist if it differs and reloads it. Shows the steps first. Needed after every change of the config, a changed service keeps running its old definition until then.")
                 Button { model.control(.start, row.id) } label: { Label("Start", systemImage: "play.fill") }
-                    .disabled(report.job.running).help("Start through launchd, in the job's real environment (loads it first if it was stopped)")
+                    .disabled(report.job.running)
+                    .tip("Start", "Starts it now through launchd, with exactly the environment it gets at login, and loads it first if it was stopped. A script: waits for it and reports the exit code. A server: reports once it has stayed up.")
                 Button { model.control(.stop, row.id) } label: { Label("Stop", systemImage: "stop.fill") }
-                    .disabled(!report.job.loaded).help("Unload until Start, Sync or the next login. To keep it off, use the On switch")
+                    .disabled(!report.job.loaded)
+                    .tip("Stop", "Unloads it from launchd, so it is not restarted either. Temporary: it comes back with Start, with a Sync, or at the next login or boot. To keep it off, use the On switch in the list.")
                 Button { model.control(.restart, row.id) } label: { Label("Restart", systemImage: "arrow.counterclockwise") }
-                    .disabled(!report.job.loaded).help("Kill the running instance and start a fresh one")
+                    .disabled(!report.job.loaded)
+                    .tip("Restart", "Kills the running process and starts a fresh one with the definition which is loaded now. It does not pick up changes of the config: for that use Sync.")
             }.padding(8)
             Divider()
             switch tab {
@@ -357,8 +382,13 @@ struct DetailView: View {
                     Spacer()
                     // Absolute path (not the abbreviated ~/ form shown in the row): ready to paste anywhere.
                     CopyButton(text: f.path)
+                        .tip("Copy path", "Copies the absolute path of this file (not the short ~/ form shown here).")
                     Button("Open") { model.open(f.path, label: row.id) }.disabled(!exists)
+                        .tip("Open", command != nil
+                             ? "Opens this file with the open command of this service (shown below), at the last line for a log and at this service for the config."
+                             : "Opens this file with the default app of macOS. To open it in your editor, inside the project of this service, set an open command in Edit → Advanced.")
                     Button("Open in Finder") { model.reveal(f.path) }
+                        .tip("Open in Finder", "Shows this file selected in a Finder window. For a file which does not exist yet: its folder.")
                 }
             }
             Divider()
@@ -388,6 +418,15 @@ struct DetailView: View {
             .onChange(of: text) { _ in if scrollToEnd { proxy.scrollTo("end") } }
             .onAppear { if scrollToEnd { proxy.scrollTo("end") } }
         }
+    }
+}
+
+extension View {
+    /// Tooltip with a name, an explanation and optionally the keyboard shortcut. One format for
+    /// the whole app: the first line says what the control is, the rest what pressing it does
+    /// and when to use it, in words of the user, not of launchd.
+    func tip(_ title: String, _ detail: String, shortcut: String? = nil) -> some View {
+        help(title + (shortcut.map { "  (\($0))" } ?? "") + "\n\n" + detail)
     }
 }
 

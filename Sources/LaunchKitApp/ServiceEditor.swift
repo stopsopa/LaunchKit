@@ -48,6 +48,7 @@ struct EditorSheet: View {
                     Text("Form").tag(Mode.form)
                     Text("YAML").tag(Mode.yaml)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .tip("Form or YAML", "Two views of the same service. Form: fields with validation. YAML: the raw entry as it is stored in config.yaml, for anything the form has no field for. You can switch back and forth, nothing is lost.")
             }.padding(.horizontal, 16).padding(.vertical, 12)
             Divider()
 
@@ -89,8 +90,10 @@ struct EditorSheet: View {
                     }
                     Spacer()
                     Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                        .tip("Cancel", "Closes the form without changing the config or launchd.", shortcut: "esc")
                     Button("Save and Sync") { save() }.keyboardShortcut("s")
                         .disabled(mode == .form && !problems.isValid)
+                        .tip("Save and Sync", "Writes this service to config.yaml (the previous file is kept as config.yaml.bak), regenerates its plist and loads it into launchd. A script which runs at login starts right away. Disabled until every field is valid.", shortcut: "⌘S")
                 }
             }.padding(.horizontal, 16).padding(.vertical, 10)
         }
@@ -119,6 +122,7 @@ struct EditorSheet: View {
             Divider()
             row(p, nil, "Enabled", hint: "Off: stays in the config, but launchd does not load it.") {
                 Toggle("", isOn: $form.enabled).toggleStyle(.checkbox).labelsHidden()
+                    .tip("Enabled", "On: loaded into launchd and started at login or boot. Off: kept in the config, but not loaded and not started, until you switch it on again.")
             }
         }
     }
@@ -198,8 +202,9 @@ struct EditorSheet: View {
         section("When to run it") {
             row(p, "triggers", "Start") {
                 Toggle(form.domain == .user ? "At every login" : "At every boot", isOn: $form.runAtLoad).toggleStyle(.checkbox)
+                    .tip("Run when loaded", "Starts the script every time launchd loads it: at login (or boot), and also right after Save and Sync. launchd key: RunAtLoad.")
                 Toggle("Every time a volume is mounted", isOn: $form.startOnMount).toggleStyle(.checkbox)
-                    .help("For scripts which need an external disk that may be plugged in later")
+                    .tip("Run on volume mount", "Starts the script every time any disk is mounted. For a script which needs an external disk that may be plugged in after login; the script itself should exit quietly when its disk is not there. launchd key: StartOnMount.")
             }
             row(p, "startInterval", "Repeat every") { text($form.startInterval, "seconds (optional)", width: 200) }
         }
@@ -221,6 +226,7 @@ struct EditorSheet: View {
             section("Health check") {
                 row(p, nil, "Health check", hint: "launchd only notices a process that exits. This adds a second launchd job which runs a command on a timer and restarts the server when it fails.") {
                     Toggle("Restart it also when it stops answering", isOn: $form.healthEnabled).toggleStyle(.checkbox)
+                        .tip("Health check", "launchd restarts a server only when its process exits. A server which hangs stays down forever. With this on, the command below is run on a timer and the server is restarted after it failed several times in a row.")
                 }
                 if form.healthEnabled {
                     row(p, "healthCommand", "Command", hint: "Exit code 0 = healthy.") {
@@ -228,7 +234,7 @@ struct EditorSheet: View {
                             text($form.healthCommand, "curl -fsS --max-time 5 http://localhost:3000/health")
                             Button(healthTesting ? "Running…" : "Run now") { runHealthcheck() }
                                 .disabled(healthTesting || form.healthCommand.trimmingCharacters(in: .whitespaces).isEmpty)
-                                .help("Runs the command once, with the environment its launchd job gets. Nothing is restarted")
+                                .tip("Run now", "Runs the command once, as typed, with the minimal environment the real check gets, and shows exit code, time and output below. Only a test: nothing is saved and nothing is restarted.")
                         }
                         if let r = healthResult { healthResultView(r) }
                     }
@@ -256,9 +262,11 @@ struct EditorSheet: View {
             row(p, nil, "") {
                 HStack {
                     Toggle("Errors go to the same file", isOn: $sameLog).toggleStyle(.checkbox)
+                        .tip("One log file", "On: normal output and errors are written to one file, in the order they happen. Off: a separate file for errors (stderr).")
                     Spacer()
                     Button("Use \(form.suggestedLogPath)") { form.stdoutPath = form.suggestedLogPath }
                         .disabled(form.stdoutPath == form.suggestedLogPath)
+                        .tip("Use the usual place", "Fills in ~/Library/Logs/<Label>.log, where macOS apps keep their logs and Console.app looks for them.")
                 }
             }
         }
@@ -271,6 +279,7 @@ struct EditorSheet: View {
             row(p, nil, "Open command", hint: "How Open shows every file in the Files list of this service (config, plist, logs, script), e.g. with its project folder first. Gets $ABSOLUTE_PATH_TO_FILE, $LINE, $COLUMN; ~/ works. Empty = the default app of macOS.") {
                 text($form.openCommand, "empty = the default app of macOS", lines: 1...8)
                 Button("Insert example") { form.openCommand = Templates.openCommandService }
+                    .tip("Insert example", "Replaces the field with a command for Visual Studio Code which opens a project folder first and then the file at the right line. Change the two paths to yours.")
             }
             row(p, "extraYAML", "Other launchd keys", hint: "YAML, copied into the plist as is. See man launchd.plist.") {
                 text($form.extraYAML, "Nice: 5", lines: 1...10)
@@ -390,6 +399,7 @@ struct EditorSheet: View {
         HStack {
             text(binding, prompt)
             Button("Browse…", action: browse)
+                .tip("Browse", "Pick it in a file dialog. A path inside your home folder is stored as ~/…, so the config also works for another user name.")
         }
     }
 
