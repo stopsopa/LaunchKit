@@ -617,3 +617,37 @@ final class OpenCommandTests: XCTestCase {
         XCTAssertNil(ops.openCommand(for: env.configPath, service: nil, config: config))
     }
 }
+
+final class GroupingTests: XCTestCase {
+    func testHealthCheckIsFoldedIntoItsServiceNotListedAsAnother() throws {
+        let dir = NSTemporaryDirectory() + "lk-grp-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir + "/agents", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let env = testEnv(dir, home: dir)
+        let config = try Config.parse("""
+        services:
+          - Label: a.srv
+            ProgramArguments: [/bin/sleep, "600"]
+            KeepAlive: true
+            healthcheck: { command: "true" }
+          - Label: b.job
+            ProgramArguments: [/bin/sh, -c, "true"]
+            RunAtLoad: true
+        """).resolved(env)
+        let fake = FakeLaunchctl()
+        fake.loaded[env.serviceTarget(.user, "a.srv.healthcheck")] = "x = {\n\tstate = not running\n\truns = 4\n\tlast exit code = 1\n}"
+        let flat = Inspector(env: env, client: fake).reports(config)
+        XCTAssertEqual(flat.map(\.label), ["a.srv", "a.srv.healthcheck", "b.job"], "sync still sees both launchd jobs")
+        let rows = Inspector.grouped(flat)
+        XCTAssertEqual(rows.map(\.label), ["a.srv", "b.job"])
+        XCTAssertEqual(rows[0].health, "FAILING")
+        XCTAssertNil(rows[1].health)
+        XCTAssertTrue(rows[0].checks.contains { $0.name == "healthcheck" && $0.message.contains("FAILED") })
+        // its plist is not generated yet: reported on the service, and it is one of the service's files
+        XCTAssertTrue(rows[0].checks.contains { $0.name == "healthcheck" && $0.level == .fail && $0.message.contains("a.srv.healthcheck") })
+        XCTAssertTrue(Ops(env: env, client: fake).files(config.services[0]).contains { $0.title == "healthcheck plist" })
+
+        fake.loaded[env.serviceTarget(.user, "a.srv.healthcheck")] = "x = {\n\tstate = not running\n\truns = 4\n\tlast exit code = 0\n}"
+        XCTAssertEqual(Inspector.grouped(Inspector(env: env, client: fake).reports(config))[0].health, "healthy")
+    }
+}

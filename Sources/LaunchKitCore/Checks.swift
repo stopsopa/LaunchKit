@@ -39,8 +39,12 @@ public struct ServiceReport {
     public var disabled: Bool
     public var job: JobState
     public var checks: [Check]
+    /// Result of the service's health check ("healthy", "FAILING", ...), set by `Inspector.grouped`.
+    /// nil = the service has none.
+    public var health: String? = nil
 
     public var label: String { service.label }
+    public var healthFailing: Bool { health == "FAILING" }
     public var level: Level { checks.map(\.level).max() ?? .ok }
 
     public var stateSummary: String {
@@ -84,6 +88,28 @@ public struct Inspector {
         }
     }
 
+    /// One report per service you defined. A health check is a second launchd job, but for the
+    /// user it is a setting of its service, not another service: its report is folded into the
+    /// parent (`health` + its problems as "healthcheck" checks) and removed from the list.
+    /// The planner still needs the flat list from `reports`, because both jobs have to be synced.
+    public static func grouped(_ reports: [ServiceReport]) -> [ServiceReport] {
+        var out = reports.filter { $0.service.derivedFrom == nil }
+        for hc in reports {
+            guard let parent = hc.service.derivedFrom, let i = out.firstIndex(where: { $0.label == parent }) else { continue }
+            let health: String
+            if !out[i].service.enabled { health = "off" }
+            else if !hc.job.loaded { health = "not loaded" }
+            else if (hc.job.runs ?? 0) == 0 { health = "not checked yet" }
+            else if hc.job.lastExit == 0 { health = "healthy" }
+            else { health = "FAILING" }
+            out[i].health = health
+            for c in hc.checks where c.name != "config" && c.name != "restart" && c.name != "program" && (c.level >= .warn || c.name == "state") {
+                out[i].checks.append(Check("healthcheck", c.level, (c.name == "state" ? "" : "its launchd job (\(hc.label)): ") + c.message))
+            }
+        }
+        return out
+    }
+
     public func report(_ s: Service, disabled: Set<String>) -> ServiceReport {
         let fm = FileManager.default
         let path = env.plistPath(s)
@@ -96,7 +122,7 @@ public struct Inspector {
         if !issues.contains(where: { $0.level >= .warn }) { checks.append(Check("config", .ok, "valid")) }
         if let parent = s.derivedFrom { checks.append(Check("config", .info, "generated from the `healthcheck:` key of \(parent); edit it there")) }
         if let h = s.healthcheck {
-            checks.append(Check("healthcheck", .info, "every \(h.interval) s: `\(h.command)`; restart after \(h.retries) failures. Result: see \(s.label + Service.healthcheckSuffix)"))
+            checks.append(Check("healthcheck", .info, "every \(h.interval) s: `\(h.command)`; restart after \(h.retries) failures"))
         } else if s.isLongRunning {
             checks.append(Check("healthcheck", .info, "none: launchd restarts this only when the process exits, not when it hangs. Add `healthcheck:` to cover that"))
         }

@@ -163,6 +163,10 @@ struct ContentView: View {
                 Text(row.report.sync == .missing ? "–" : (row.report.permissionsOK ? "ok" : "bad"))
                     .foregroundStyle(row.report.permissionsOK ? Color.primary : Color.red)
             }.width(46)
+            TableColumn("Health") { row in
+                Text(row.report.health ?? "–").foregroundStyle(row.report.healthFailing ? Color.red : Color.primary)
+                    .help(row.report.service.healthcheck.map { "every \($0.interval) s: \($0.command)" } ?? "no health check: Edit → Health check")
+            }.width(min: 60, ideal: 96)
             TableColumn("State") { row in Text(row.report.stateSummary) }.width(min: 140, ideal: 220)
         }
         .contextMenu(forSelectionType: String.self) { ids in

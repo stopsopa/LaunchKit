@@ -20,6 +20,9 @@ final class Model: ObservableObject {
     let env = Env.detect()
     @Published var config = Config()
     @Published var rows: [Row] = []
+    /// Every launchd job, health-check jobs included: what sync plans from. `rows` is the same
+    /// with each health check folded into its service, which is what the table shows.
+    private var reports: [ServiceReport] = []
     @Published var orphans: [Orphan] = []
     @Published var configError: String?
     @Published var configMissing = false
@@ -55,6 +58,7 @@ final class Model: ObservableObject {
     struct Snapshot {
         var config = Config()
         var rows: [Row] = []
+        var reports: [ServiceReport] = []
         var orphans: [Orphan] = []
         var error: String?
         var missing = false
@@ -70,7 +74,8 @@ final class Model: ObservableObject {
             let config = try Config.load(path: env.configPath).resolved(env)
             let inspector = Inspector(env: env)
             snap.config = config
-            snap.rows = inspector.reports(config).map(Row.init)
+            snap.reports = inspector.reports(config)
+            snap.rows = Inspector.grouped(snap.reports).map(Row.init)
             snap.orphans = inspector.orphans(config)
             let failures = config.validate().filter { $0.level == .fail }
             if !failures.isEmpty { snap.error = failures.map(\.message).joined(separator: "\n") }
@@ -86,6 +91,7 @@ final class Model: ObservableObject {
         if s.error == nil || !s.rows.isEmpty || s.missing {
             config = s.config
             rows = s.rows
+            reports = s.reports
             orphans = s.orphans
         }
     }
@@ -115,7 +121,6 @@ final class Model: ObservableObject {
 
     func previewSync(only: Set<String>? = nil) {
         guard configError == nil else { errorMessage = configError; return }
-        let reports = rows.map(\.report)
         let user = Planner.plan(reports: reports, orphans: orphans, env: env, domains: [.user], only: only)
         let system = Planner.plan(reports: reports, orphans: orphans, env: env, domains: [.system], only: only)
         if user.isEmpty && system.isEmpty {

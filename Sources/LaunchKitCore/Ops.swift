@@ -129,6 +129,9 @@ public struct Ops {
     /// Every file that belongs to a service: where it is defined, what it runs, where it writes.
     public func files(_ s: Service) -> [FileRef] {
         var out = [FileRef(title: "config", path: env.configPath), FileRef(title: "plist", path: env.plistPath(s))]
+        if let hc = s.healthcheckService(target: env.serviceTarget(s.domain, s.label)) {
+            out.append(FileRef(title: "healthcheck plist", path: env.plistPath(hc)))
+        }
         let stdout = s.expanded("StandardOutPath", home: env.home)?.stringValue
         let stderr = s.expanded("StandardErrorPath", home: env.home)?.stringValue
         if let o = stdout, o == stderr {

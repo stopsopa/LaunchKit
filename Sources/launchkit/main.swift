@@ -95,12 +95,12 @@ struct Status: ParsableCommand {
             print(job.loaded ? job.raw : "\(label) is not loaded in \(env.domainTarget(s.domain))")
             return
         }
-        var reports = inspector.reports(config)
+        var reports = Inspector.grouped(inspector.reports(config))
         if let label { _ = try common.service(label, in: config); reports = reports.filter { $0.label == label } }
-        var rows = [["LABEL", "DOMAIN", "ENABLED", "PLIST", "PERMS", "STATE", ""]]
+        var rows = [["LABEL", "TYPE", "DOMAIN", "ENABLED", "PLIST", "PERMS", "HEALTH", "STATE", ""]]
         for r in reports {
-            rows.append([r.label, r.service.domain.rawValue, r.service.enabled ? "yes" : "no", r.sync.title,
-                         r.sync == .missing ? "-" : (r.permissionsOK ? "ok" : "BAD"), r.stateSummary, mark(r.level)])
+            rows.append([r.label, r.service.kindTitle, r.service.domain.rawValue, r.service.enabled ? "yes" : "no", r.sync.title,
+                         r.sync == .missing ? "-" : (r.permissionsOK ? "ok" : "BAD"), r.health ?? "-", r.stateSummary, mark(r.level)])
         }
         table(rows)
         for o in inspector.orphans(config) {
@@ -123,7 +123,7 @@ struct CheckCmd: ParsableCommand {
             print("\(mark(issue.level)) \(issue.message)")
             if issue.level == .fail { failed = true }
         }
-        var reports = inspector.reports(config)
+        var reports = Inspector.grouped(inspector.reports(config))
         if let label { _ = try common.service(label, in: config); reports = reports.filter { $0.label == label } }
         for r in reports {
             print(paint(r.label, "1") + "  [\(r.service.domain.rawValue), \(r.service.enabled ? "enabled" : "disabled")]  \(env.abbreviate(r.plistPath))")
