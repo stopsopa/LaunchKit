@@ -104,7 +104,7 @@ struct ContentView: View {
                 Button { model.simulateLogin() } label: { Label("Simulate Login", systemImage: "person.badge.clock") }
                     .help("Reload every enabled user-domain service, as launchd does at login")
                 Divider()
-                Button { editor = EditorTarget(original: nil, yaml: Templates.service) } label: { Label("Add", systemImage: "plus") }
+                Button { editor = EditorTarget(original: nil, yaml: "") } label: { Label("Add", systemImage: "plus") }
                     .help("Add a service")
                 Button { NSWorkspace.shared.open(URL(fileURLWithPath: model.env.configPath)) } label: { Label("Open Config", systemImage: "doc.text") }
                     .help("Open config.yaml in your editor")
@@ -151,6 +151,9 @@ struct ContentView: View {
                     .toggleStyle(.switch).controlSize(.mini).labelsHidden()
             }.width(44)
             TableColumn("Label") { row in Text(row.id).font(.body.monospaced()) }.width(min: 200, ideal: 300)
+            TableColumn("Type") { row in
+                Text(row.report.service.kindTitle).help(row.report.service.restartPolicy)
+            }.width(84)
             TableColumn("Domain") { row in Text(row.report.service.domain == .user ? "user · login" : "system · boot") }.width(96)
             TableColumn("Plist") { row in
                 Text(row.report.sync.title + (row.report.sync == .inSync && !row.report.marked ? " (not adopted)" : ""))
@@ -189,35 +192,6 @@ struct ContentView: View {
     func reveal(_ label: String) {
         guard let r = model.row(label) else { return }
         NSWorkspace.shared.selectFile(r.report.plistPath, inFileViewerRootedAtPath: "")
-    }
-}
-
-struct EditorSheet: View {
-    @EnvironmentObject var model: Model
-    @Environment(\.dismiss) var dismiss
-    let target: EditorTarget
-    @State private var text = ""
-    @State private var error: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(target.original == nil ? "Add service" : "Edit \(target.original!)").font(.headline)
-            Text("PascalCase keys are launchd plist keys, copied 1:1. Lowercase keys (domain, enabled, description) are LaunchKit's. `~/` is expanded in every value.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextEditor(text: $text).font(.body.monospaced()).autocorrectionDisabled()
-                .frame(minHeight: 300).border(.separator)
-            if let error { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save and Sync") {
-                    error = model.saveService(yaml: text, replacing: target.original)
-                    if error == nil { dismiss() }
-                }.keyboardShortcut("s")
-            }
-        }
-        .padding(16).frame(width: 680)
-        .onAppear { text = target.yaml }
     }
 }
 

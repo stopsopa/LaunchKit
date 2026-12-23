@@ -429,3 +429,146 @@ final class ServerFeatureTests: XCTestCase {
         XCTAssertThrowsError(try ops.open(env.configPath, service: s, config: failing)) { XCTAssertTrue("\($0)".contains("nope")) }
     }
 }
+
+final class ServiceFormTests: XCTestCase {
+    var dir = ""
+    var env: Env!
+
+    override func setUp() {
+        dir = NSTemporaryDirectory() + "lk-form-" + UUID().uuidString
+        try! FileManager.default.createDirectory(atPath: dir + "/logs", withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir + "/run.sh", contents: Data("#!/bin/sh\n".utf8))
+        env = testEnv(dir, home: dir)
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(atPath: dir) }
+
+    /// Order of keys may change, the meaning must not.
+    func assertSame(_ a: Service, _ b: Service, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(a.expandedPlist(home: "/h") as NSDictionary, b.expandedPlist(home: "/h") as NSDictionary, file: file, line: line)
+        func t(_ x: String?) -> String { (x ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        XCTAssertEqual([a.domain.rawValue, "\(a.enabled)", t(a.description), t(a.openCommand)],
+                       [b.domain.rawValue, "\(b.enabled)", t(b.description), t(b.openCommand)], file: file, line: line)
+        XCTAssertEqual(a.healthcheck, b.healthcheck, file: file, line: line)
+    }
+
+    func testJobRoundTrip() throws {
+        let s = try Config.parse(sshYaml).services[0]
+        let f = ServiceForm(service: s)
+        XCTAssertEqual(f.kind, .job)
+        XCTAssertEqual([f.interpreter, f.script, f.arguments], ["/bin/bash", "~/.ssh/ssh-add-gits-encryption.sh", ""])
+        XCTAssertTrue(f.runAtLoad && f.startOnMount)
+        XCTAssertEqual(f.extraYAML, "")
+        assertSame(try f.build(), s)
+    }
+
+    func testServerRoundTripKeepsWhatTheFormHasNoControlFor() throws {
+        let s = try Config.parseService(yaml: """
+        domain: system
+        enabled: false
+        open_command: code "$ABSOLUTE_PATH_TO_FILE"
+        healthcheck: { command: "curl -f localhost:3000", interval: 20, retries: 2 }
+        Label: com.me.api
+        ProgramArguments: [/usr/local/bin/node, ~/srv/server.js, --port, "3000"]
+        WorkingDirectory: ~/srv
+        EnvironmentVariables: { NODE_ENV: production, PORT: "3000" }
+        RunAtLoad: true
+        KeepAlive: { SuccessfulExit: false }
+        ThrottleInterval: 30
+        StandardOutPath: ~/Library/Logs/api.log
+        StandardErrorPath: ~/Library/Logs/api.err.log
+        Nice: 5
+        ProcessType: Background
+        StartOnMount: true
+        """)
+        let f = ServiceForm(service: s)
+        XCTAssertEqual(f.kind, .server)
+        XCTAssertEqual(f.restart, .onFailure)
+        XCTAssertEqual([f.interpreter, f.script, f.arguments, f.throttle], ["/usr/local/bin/node", "~/srv/server.js", "--port\n3000", "30"])
+        XCTAssertEqual(f.environment, "NODE_ENV=production\nPORT=3000")
+        XCTAssertTrue(f.healthEnabled)
+        XCTAssertEqual(try Config.parsePairs(yaml: f.extraYAML).map(\.key), ["Nice", "ProcessType", "StartOnMount"])
+        assertSame(try f.build(), s)
+    }
+
+    func testCommandWithoutAScriptFileAndDirectProgramRoundTrip() throws {
+        let inline = try Config.parseService(yaml: "Label: a.b\nProgramArguments: [/bin/sh, -c, \"echo hi; date\"]\nStartInterval: 60")
+        let f = ServiceForm(service: inline)
+        XCTAssertEqual([f.interpreter, f.script, f.arguments, f.startInterval], ["/bin/sh", "", "-c\necho hi; date", "60"])
+        assertSame(try f.build(), inline)
+
+        let direct = try Config.parseService(yaml: "Label: a.c\nProgramArguments: [/usr/local/bin/tool, serve]\nKeepAlive: { PathState: { /tmp/x: true } }")
+        let g = ServiceForm(service: direct)
+        XCTAssertEqual([g.interpreter, g.script, g.arguments], ["", "/usr/local/bin/tool", "serve"])
+        XCTAssertEqual(g.restart, .custom)
+        // the form always starts a server when it is loaded
+        var expected = direct
+        expected.plist.append(.init("RunAtLoad", .bool(true)))
+        assertSame(try g.build(), expected)
+    }
+
+    func testEmptyFormNamesEveryMissingValue() {
+        let p = ServiceForm().validate(env: env, otherLabels: [])
+        XCTAssertFalse(p.isValid)
+        XCTAssertEqual(Set(p.errors.keys), ["label", "script"])
+    }
+
+    func testValidation() {
+        var f = ServiceForm()
+        f.label = "com.me.job"
+        f.script = "~/run.sh"
+        f.stdoutPath = "~/logs/job.log"
+        f.stderrPath = "~/logs/job.log"
+        XCTAssertEqual(f.validate(env: env, otherLabels: []).errors, [:])
+        XCTAssertEqual(f.validate(env: env, otherLabels: ["com.me.job"]).errors.keys.sorted(), ["label"])
+
+        f.label = "has space"
+        f.script = "~/missing.sh"
+        f.interpreter = "bash"
+        f.workingDirectory = "~/nope"
+        f.environment = "OK=1\nbroken"
+        f.stdoutPath = "~/nodir/x.log"
+        f.startInterval = "soon"
+        f.runAtLoad = false
+        f.extraYAML = "RunAtLoad: true\nlower: 1"
+        let e = f.validate(env: env, otherLabels: []).errors
+        XCTAssertEqual(e.keys.sorted(), ["environment", "extraYAML", "interpreter", "label", "script", "startInterval", "stdoutPath", "workingDirectory"])
+
+        // a script which nothing would ever start
+        var never = ServiceForm()
+        never.label = "a.never"
+        never.script = "~/run.sh"
+        never.runAtLoad = false
+        XCTAssertEqual(never.validate(env: env, otherLabels: []).errors.keys.sorted(), ["triggers"])
+        never.extraYAML = "WatchPaths: [/tmp/x]"
+        XCTAssertTrue(never.validate(env: env, otherLabels: []).isValid)
+
+        // not executable and nothing to run it with
+        var d = ServiceForm()
+        d.label = "a.b"
+        d.script = "~/run.sh"
+        d.interpreter = ""
+        XCTAssertEqual(d.validate(env: env, otherLabels: []).errors["script"], "Not executable: choose what to run it with, or chmod +x it")
+
+        // server: health check fields are required only when it is switched on
+        var s = ServiceForm()
+        s.kind = .server
+        s.label = "a.srv"
+        s.script = "~/run.sh"
+        XCTAssertTrue(s.validate(env: env, otherLabels: []).isValid)
+        XCTAssertTrue(s.validate(env: env, otherLabels: []).warnings.contains { $0.hasPrefix("No health check") })
+        s.healthEnabled = true
+        s.healthInterval = "2"
+        s.healthRetries = ""
+        XCTAssertEqual(s.validate(env: env, otherLabels: []).errors.keys.sorted(), ["healthCommand", "healthInterval", "healthRetries"])
+        s.extraYAML = "Nice: [unclosed"
+        XCTAssertNotNil(s.validate(env: env, otherLabels: []).errors["extraYAML"])
+    }
+
+    func testInterpreterGuess() {
+        XCTAssertEqual(ServiceForm.interpreter(forFile: "/x/a.sh", nodePaths: []), "/bin/bash")
+        XCTAssertEqual(ServiceForm.interpreter(forFile: "/x/server.js", nodePaths: ["/n/node"]), "/n/node")
+        XCTAssertNil(ServiceForm.interpreter(forFile: "/x/server.js", nodePaths: []))
+        XCTAssertEqual(ServiceForm.interpreter(forFile: "/bin/ls", nodePaths: []), "")
+    }
+}

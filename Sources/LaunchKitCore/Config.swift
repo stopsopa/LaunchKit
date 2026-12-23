@@ -109,6 +109,12 @@ public struct Service: Equatable {
     }
 
     /// The restart policy in words. It is launchd's KeepAlive, nothing LaunchKit adds.
+    /// What it is, in two words, for lists.
+    public var kindTitle: String {
+        if derivedFrom != nil { return "health check" }
+        return isLongRunning ? "server" : "script"
+    }
+
     public var restartPolicy: String {
         let throttle: String
         if case .int(let t)? = self["ThrottleInterval"] { throttle = "\(t) s" } else { throttle = "10 s (default ThrottleInterval)" }
@@ -304,6 +310,19 @@ public struct Config: Equatable {
         do { node = try Yams.compose(yaml: yaml) } catch { throw ConfigError("invalid YAML: \(error)") }
         guard let root = node else { throw ConfigError("empty service") }
         return try parseService(try value(from: root), index: nil)
+    }
+
+    /// A YAML mapping as ordered pairs: the "other launchd keys" box of the form.
+    public static func parsePairs(yaml: String) throws -> [Value.Pair] {
+        let node: Node?
+        do { node = try Yams.compose(yaml: yaml) } catch { throw ConfigError("invalid YAML: \(error)") }
+        guard let root = node else { return [] }
+        guard case .dict(let pairs) = try value(from: root) else { throw ConfigError("must be a mapping of launchd keys, e.g. `Nice: 5`") }
+        return pairs
+    }
+
+    public static func yaml(pairs: [Value.Pair]) throws -> String {
+        try Yams.serialize(node: node(for: .dict(pairs)), indent: 2, width: -1, allowUnicode: true)
     }
 
     private static func parseService(_ v: Value, index: Int?) throws -> Service {

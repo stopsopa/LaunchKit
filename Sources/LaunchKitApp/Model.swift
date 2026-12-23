@@ -181,24 +181,31 @@ final class Model: ObservableObject {
     /// Returns an error text when the YAML cannot be accepted.
     func saveService(yaml: String, replacing original: String?) -> String? {
         do {
-            let s = try Config.parseService(yaml: yaml)
-            let failures = s.validate().filter { $0.level == .fail }
-            if !failures.isEmpty { return failures.map(\.message).joined(separator: "\n") }
-            var next = config
-            if let original, let i = next.services.firstIndex(where: { $0.label == original }) {
-                next.services[i] = s
-            } else {
-                next.services.append(s)
-            }
-            let dup = next.resolved(env).validate().filter { $0.level == .fail }
-            if !dup.isEmpty { return dup.map(\.message).joined(separator: "\n") }
-            // A renamed Label leaves the old plist behind as an orphan, so sync everything.
-            // Everything is synced: a renamed Label or a removed healthcheck leaves an orphan plist behind.
-            commit(next, what: "Save \(s.label)", syncLabel: nil)
-            return nil
+            return saveService(try Config.parseService(yaml: yaml), replacing: original)
         } catch {
             return "\(error)"
         }
+    }
+
+    /// Labels of the services defined in config, without the one being edited.
+    func otherLabels(than original: String?) -> Set<String> {
+        Set(config.services.filter { $0.label != original }.map(\.label))
+    }
+
+    func saveService(_ s: Service, replacing original: String?) -> String? {
+        let failures = s.validate().filter { $0.level == .fail }
+        if !failures.isEmpty { return failures.map(\.message).joined(separator: "\n") }
+        var next = config
+        if let original, let i = next.services.firstIndex(where: { $0.label == original }) {
+            next.services[i] = s
+        } else {
+            next.services.append(s)
+        }
+        let dup = next.resolved(env).validate().filter { $0.level == .fail }
+        if !dup.isEmpty { return dup.map(\.message).joined(separator: "\n") }
+        // Everything is synced: a renamed Label or a removed healthcheck leaves an orphan plist behind.
+        commit(next, what: "Save \(s.label)", syncLabel: nil)
+        return nil
     }
 
     private func commit(_ edited: Config, what: String, syncLabel: String?) {
