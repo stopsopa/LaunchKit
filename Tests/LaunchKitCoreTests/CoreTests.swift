@@ -732,3 +732,26 @@ final class BootstrapFailureTests: XCTestCase {
         XCTAssertEqual(failure(), "", "already loaded is not an error")
     }
 }
+
+final class EnvironmentRowsTests: XCTestCase {
+    func testRowsRoundTripAndValidation() {
+        let rows = ServiceForm.environmentRows("PATH=/a:/b\nURL=http://x?a=b\n\nEMPTY=")
+        XCTAssertEqual(rows.map(\.name), ["PATH", "URL", "EMPTY"])
+        XCTAssertEqual(rows.map(\.value), ["/a:/b", "http://x?a=b", ""])
+        XCTAssertEqual(ServiceForm.environmentText(rows + [("", ""), (" NEW ", "1")]), "PATH=/a:/b\nURL=http://x?a=b\nEMPTY=\nNEW=1")
+
+        var f = ServiceForm()
+        f.label = "a.b"
+        f.interpreter = "/bin/sh"
+        f.arguments = "-c\ntrue"
+        let env = testEnv()
+        f.environment = "A=1\nB=2"
+        XCTAssertNil(f.validate(env: env, otherLabels: []).errors["environment"])
+        f.environment = ServiceForm.environmentText([("", "orphan value")])
+        XCTAssertEqual(f.validate(env: env, otherLabels: []).errors["environment"], "A variable has a value but no name")
+        f.environment = "A=1\nA=2"
+        XCTAssertEqual(f.validate(env: env, otherLabels: []).errors["environment"], "`A` is set more than once")
+        f.environment = "MY-VAR=1"
+        XCTAssertNotNil(f.validate(env: env, otherLabels: []).errors["environment"])
+    }
+}

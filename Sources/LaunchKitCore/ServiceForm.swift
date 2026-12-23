@@ -255,9 +255,18 @@ public struct ServiceForm: Equatable {
         }
         for line in lines(environment) {
             guard let eq = line.firstIndex(of: "="), eq != line.startIndex else {
-                p.error("environment", "Each line must be NAME=value, got: \(line)")
+                p.error("environment", line.hasPrefix("=") ? "A variable has a value but no name" : "Each line must be NAME=value, got: \(line)")
                 break
             }
+            let name = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+            if name.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) == nil {
+                p.error("environment", "`\(name)` is not a valid variable name (letters, digits, underscore)")
+                break
+            }
+        }
+        let names = ServiceForm.environmentRows(environment).map(\.name)
+        if let dup = names.first(where: { n in names.filter { $0 == n }.count > 1 }) {
+            p.error("environment", "`\(dup)` is set more than once")
         }
 
         func number(_ text: String, _ field: String, min: Int, required: Bool = false) {
@@ -343,6 +352,34 @@ public struct ServiceForm: Equatable {
         case "scpt", "applescript": return "/usr/bin/osascript"
         default: return FileManager.default.isExecutableFile(atPath: path) ? "" : nil
         }
+    }
+
+    /// The PATH of the user's own interactive login shell (with asdf, homebrew, nvm... as set up in
+    /// .zshrc / .zprofile), for a job which needs the same tools as the terminal. launchd gives a
+    /// job only /usr/bin:/bin:/usr/sbin:/sbin and reads none of those files.
+    /// Runs the shell once; nil when it gives nothing usable.
+    public static func shellPath() -> String? {
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        // markers: an interactive shell may print a banner or a prompt around the value
+        let r = Shell.run(shell, ["-ilc", "printf '<<LK<%s>LK>>' \"$PATH\""])
+        guard let a = r.out.range(of: "<<LK<"), let b = r.out.range(of: ">LK>>", range: a.upperBound..<r.out.endIndex) else { return nil }
+        let path = String(r.out[a.upperBound..<b.lowerBound])
+        return path.contains("/") ? path : nil
+    }
+
+    /// `NAME=value` lines <-> rows, for the editor with one row per variable.
+    public static func environmentRows(_ text: String) -> [(name: String, value: String)] {
+        text.split(separator: "\n").map(String.init).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { line in
+            guard let eq = line.firstIndex(of: "=") else { return (line.trimmingCharacters(in: .whitespaces), "") }
+            return (String(line[..<eq]).trimmingCharacters(in: .whitespaces), String(line[line.index(after: eq)...]))
+        }
+    }
+
+    /// Rows which are completely empty are left out; a row with only a value is kept, so that
+    /// validation can point at the missing name.
+    public static func environmentText(_ rows: [(name: String, value: String)]) -> String {
+        rows.filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty || !$0.value.isEmpty }
+            .map { "\($0.name.trimmingCharacters(in: .whitespaces))=\($0.value)" }.joined(separator: "\n")
     }
 
     /// Real node binaries on this machine (never version-manager shims), newest first.

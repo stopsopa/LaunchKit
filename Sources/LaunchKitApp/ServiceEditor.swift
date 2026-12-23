@@ -23,6 +23,9 @@ struct EditorSheet: View {
     @State private var sameLog = true
     @State private var nodePaths: [String] = []
     @State private var healthTesting = false
+    /// The environment as one row per variable; `form.environment` (NAME=value lines) follows it.
+    @State private var envRows: [EnvRow] = []
+    @State private var pathLoading = false
     @State private var healthResult: Ops.HealthResult?
 
     /// As big as the screen allows (the form is long), up to 1100 x 1000. A sheet may be larger than its window.
@@ -93,6 +96,7 @@ struct EditorSheet: View {
         }
         .frame(width: sheetSize.width, height: sheetSize.height)
         .onAppear(perform: load)
+        .onChange(of: envRows) { rows in form.environment = ServiceForm.environmentText(rows.map { ($0.name, $0.value) }) }
     }
 
     // MARK: sections
@@ -169,8 +173,23 @@ struct EditorSheet: View {
                     if let path = choose(file: false, start: form.workingDirectory) { form.workingDirectory = path }
                 }
             }
-            row(p, "environment", "Environment", hint: "NAME=value, one per line. launchd gives a job only PATH=/usr/bin:/bin:/usr/sbin:/sbin.") {
-                text($form.environment, "NAME=value (optional)", lines: 1...8)
+            row(p, "environment", "Environment", hint: "Optional. launchd starts a job with PATH=/usr/bin:/bin:/usr/sbin:/sbin and nothing from your .zshrc, so a script which calls node, pnpm, brew tools… needs PATH set here.") {
+                ForEach($envRows) { $r in
+                    HStack {
+                        text($r.name, "NAME", width: 220)
+                        Text("=").foregroundStyle(.secondary)
+                        text($r.value, "value")
+                        Button { envRows.removeAll { $0.id == r.id } } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).tip("Remove variable", "Removes this row. The service no longer gets this variable after the next save.")
+                    }
+                }
+                HStack {
+                    Button { envRows.append(EnvRow()) } label: { Label("Add variable", systemImage: "plus") }
+                        .tip("Add variable", "Adds an empty row: name on the left, value on the right. The service gets exactly these variables plus the few launchd sets itself (HOME, USER, a minimal PATH).")
+                    Button(pathLoading ? "Reading your shell…" : "Set PATH from my shell") { setPathFromShell() }
+                        .disabled(pathLoading)
+                        .tip("Set PATH from my shell", "Starts your login shell once, reads its PATH (with asdf, homebrew, nvm… as your terminal has it) and puts it into a PATH variable here. Use it when the script works in the terminal but fails under launchd with \"command not found\". It is a copy: later changes of your shell setup are not followed.")
+                }
             }
         }
     }
@@ -257,6 +276,26 @@ struct EditorSheet: View {
                 text($form.extraYAML, "Nice: 5", lines: 1...10)
             }
         }
+    }
+
+    /// PATH as your terminal has it, into a PATH row (replacing the value of an existing one).
+    func setPathFromShell() {
+        pathLoading = true
+        Task.detached {
+            let path = ServiceForm.shellPath()
+            await MainActor.run {
+                pathLoading = false
+                guard let path else {
+                    saveError = "Could not read PATH from your shell."
+                    return
+                }
+                if let i = envRows.firstIndex(where: { $0.name == "PATH" }) { envRows[i].value = path } else { envRows.append(EnvRow(name: "PATH", value: path)) }
+            }
+        }
+    }
+
+    func loadEnvRows() {
+        envRows = ServiceForm.environmentRows(form.environment).map { EnvRow(name: $0.name, value: $0.value) }
     }
 
     /// Runs what is typed in the field right now (saved or not) and shows the result under it.
@@ -392,6 +431,7 @@ struct EditorSheet: View {
         }
         sameLog = form.stderrPath == form.stdoutPath || form.stderrPath.isEmpty
         customInterpreter = !interpreterChoices.contains { $0.0 == form.interpreter }
+        loadEnvRows()
     }
 
     func switchTo(_ next: Mode) {
@@ -405,6 +445,7 @@ struct EditorSheet: View {
         case .form:
             do {
                 form = ServiceForm(service: try Config.parseService(yaml: yaml))
+                loadEnvRows()
                 sameLog = form.stderrPath == form.stdoutPath || form.stderrPath.isEmpty
                 customInterpreter = !interpreterChoices.contains { $0.0 == form.interpreter }
                 yamlError = nil
@@ -424,6 +465,13 @@ struct EditorSheet: View {
         }
         if saveError == nil { dismiss() }
     }
+}
+
+/// One environment variable of the form.
+struct EnvRow: Identifiable, Equatable {
+    let id = UUID()
+    var name = ""
+    var value = ""
 }
 
 /// Multi-line text area which is as tall as its text: Return adds a line and the box grows,
