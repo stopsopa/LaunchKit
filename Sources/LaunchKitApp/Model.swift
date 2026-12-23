@@ -280,8 +280,10 @@ final class Model: ObservableObject {
 
     /// Files are opened in the scope of a service, with its open command (else the default app).
     func open(_ path: String, label: String?) {
-        let s = label.flatMap { config.service($0) }
+        // the copies first: a closure must not use the local `config` before it is declared
+        // (the compiler of the release pipeline refuses that, a newer one silently took self.config)
         let env = self.env, config = self.config
+        let s = label.flatMap { config.service($0) }
         Task.detached {
             do { try Ops(env: env).open(path, service: s, config: config) } catch {
                 let text = "\(error)"
