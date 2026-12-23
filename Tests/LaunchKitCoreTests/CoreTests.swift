@@ -654,6 +654,13 @@ final class GroupingTests: XCTestCase {
 
         fake.loaded[env.serviceTarget(.user, "a.srv.healthcheck")] = "x = {\n\tstate = not running\n\truns = 4\n\tlast exit code = 0\n}"
         XCTAssertEqual(Inspector.grouped(Inspector(env: env, client: fake).reports(config))[0].health, "healthy")
+
+        // launchd prints the inline script of the health-check job over many lines: still the same definition
+        let script = config.services[1]["ProgramArguments"]!.stringArray!
+        fake.loaded[env.serviceTarget(.user, "a.srv.healthcheck")] = "x = {\n\tstate = not running\n\targuments = {\n"
+            + script.joined(separator: "\n").split(separator: "\n").map { "\t\t\($0)\n" }.joined() + "\t}\n\truns = 4\n\tlast exit code = 0\n}"
+        let hc = Inspector(env: env, client: fake).reports(config)[1]
+        XCTAssertTrue(hc.loadedMatchesFile, "\(hc.checks)")
     }
 }
 

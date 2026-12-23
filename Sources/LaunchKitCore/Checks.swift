@@ -178,7 +178,13 @@ public struct Inspector {
         var loadedMatches = true
         if job.loaded {
             var stale: [String] = []
-            if let args = s.expanded("ProgramArguments", home: env.home)?.stringArray, args != job.arguments {
+            // `launchctl print` shows one argument per line, so an argument which itself has several
+            // lines (an inline script) comes back as several: compare line by line, blanks aside.
+            func lines(_ args: [String]) -> [String] {
+                args.flatMap { $0.split(separator: "\n", omittingEmptySubsequences: false) }
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
+            if let args = s.expanded("ProgramArguments", home: env.home)?.stringArray, lines(args) != lines(job.arguments) {
                 stale.append("arguments")
             } else if s["ProgramArguments"] == nil, let p = s.expanded("Program", home: env.home)?.stringValue, p != job.program {
                 stale.append("program")
