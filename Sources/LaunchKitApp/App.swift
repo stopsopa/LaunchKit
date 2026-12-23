@@ -263,6 +263,8 @@ struct DetailView: View {
                         .foregroundStyle(exists ? .primary : .secondary).textSelection(.enabled)
                     if !exists { Text("not created yet").font(.caption).foregroundStyle(.orange) }
                     Spacer()
+                    // Absolute path (not the abbreviated ~/ form shown in the row): ready to paste anywhere.
+                    CopyButton(text: f.path)
                     Button("Open") { model.open(f.path, label: row.id) }.disabled(!exists)
                     Button("Open in Finder") { model.reveal(f.path) }
                 }

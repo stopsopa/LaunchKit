@@ -85,7 +85,7 @@ command (a `--folder-uri`, …) is yours to hardcode. Without `open_command` the
 
 One row per service: status, On switch, plist sync, permissions, state. Per service: **Sync**,
 **Start**, **Stop**, **Restart**, and tabs Checks / Logs / launchd log / Plist / launchctl /
-**Files** (config, plist, logs, script, working directory, each with **Open** and **Open in Finder**).
+**Files** (config, plist, logs, script, working directory, each with **Copy** (absolute path to the clipboard), **Open** and **Open in Finder**).
 
 - **On switch** = `enabled` in config: permanent, survives logins.
 - **Stop** = unload until Start, Sync or the next login. `KeepAlive` cannot revive it meanwhile.
