@@ -73,13 +73,21 @@ Logs are plain files appended by launchd and are not rotated.
 
 ### How "Open" shows files
 
-    open_command: |                        # top level = default, or per service
-      "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" \
-        --goto "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN"
+Per service (in the app: Edit → Advanced), for every file in the Files list of that service
+(config, plist, logs, script), typically opening its project first:
 
-Runs in `/bin/sh` with `$ABSOLUTE_PATH_TO_FILE`, `$LINE`, `$COLUMN` and `$LABEL` set. `$LINE` is the
-last line for a log, the service's `Label:` line for the config, otherwise 1. Anything else in the
-command (a `--folder-uri`, …) is yours to hardcode. Without `open_command` the default app is used.
+      - Label: com.example.api
+        open_command: |
+          "~/Workspace/vscode/Visual Studio Code.app/Contents/Resources/app/bin/code" \
+            --folder-uri "file://~/Workspace/my-project" \
+            --goto "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN"
+
+The command runs in `/bin/sh` with `$ABSOLUTE_PATH_TO_FILE`, `$LINE`, `$COLUMN` and `$LABEL` set.
+`~/` is expanded by LaunchKit, also inside quotes and `file://` urls where a shell would leave it.
+`$LINE` is the last line for a log, the service's `Label:` line for the config, otherwise 1.
+A service without `open_command` opens its files with the default app of macOS. There is no global
+command: files are always opened in the scope of one service. (A top-level `open_command` of an
+older config is ignored.)
 
 ## App
 

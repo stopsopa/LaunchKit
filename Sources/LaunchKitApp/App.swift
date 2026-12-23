@@ -118,8 +118,6 @@ struct ContentView: View {
                 Divider()
                 Button { editor = EditorTarget(original: nil, yaml: "") } label: { Label("Add", systemImage: "plus") }
                     .help("Add a service")
-                Button { NSWorkspace.shared.open(URL(fileURLWithPath: model.env.configPath)) } label: { Label("Open Config", systemImage: "doc.text") }
-                    .help("Open config.yaml in your editor")
             }
         }
         .disabled(model.busy)
@@ -128,6 +126,7 @@ struct ContentView: View {
         .sheet(item: $editor) { target in
             EditorSheet(target: target)
         }
+
         .sheet(item: $model.preview) { p in
             VStack(alignment: .leading, spacing: 12) {
                 Text(p.title).font(.headline)
@@ -338,7 +337,7 @@ struct DetailView: View {
     }
 
     var files: some View {
-        let command = model.config.openCommand(for: report.service)
+        let command = report.service.openCommand
         return VStack(alignment: .leading, spacing: 0) {
             List(Ops(env: model.env).files(report.service), id: \.title) { f in
                 let exists = FileManager.default.fileExists(atPath: f.path)
@@ -355,8 +354,9 @@ struct DetailView: View {
                 }
             }
             Divider()
-            Text(command.map { "Open runs: \($0)" } ?? "Open uses the default app. Set open_command in config (top level or per service) to choose an editor; it receives $ABSOLUTE_PATH_TO_FILE, $LINE and $COLUMN.")
-                .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3).padding(8).textSelection(.enabled)
+            Text(command.map { "Open runs this service's open command, for every file above:\n\($0)" }
+                 ?? "Open uses the default app of macOS. To open in your editor, in the project of this service: Edit → Advanced → Open command.")
+                .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(5).padding(8).textSelection(.enabled)
         }
     }
 

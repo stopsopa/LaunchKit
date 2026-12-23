@@ -9,9 +9,9 @@ public enum Templates {
     # After editing: launchkit sync
     version: 1
 
-    # How "Open" shows a file (optional; also settable per service). Runs in /bin/sh with
-    # $ABSOLUTE_PATH_TO_FILE, $LINE, $COLUMN and $LABEL set. Without it the default app is used.
-    # open_command: code --goto "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN"
+    # Per service: open_command, how "Open" shows the files of that service. Runs in /bin/sh with
+    # $ABSOLUTE_PATH_TO_FILE, $LINE, $COLUMN and $LABEL set; ~/ is expanded also inside quotes and
+    # file:// urls. Without it the default app is used. Example in README.md.
     services: []
 
     """

@@ -358,8 +358,9 @@ final class ServerFeatureTests: XCTestCase {
         let c = try Config.parse(yaml)
         let api = c.services[0]
         XCTAssertEqual(api.healthcheck, Healthcheck(command: "curl -fsS --max-time 5 http://localhost:3000/health", interval: 20, retries: 3))
-        XCTAssertTrue(c.openCommand(for: api)!.hasPrefix("\"/Apps/Visual Studio Code.app"))
-        XCTAssertEqual(c.openCommand(for: c.services[1]), "code --goto \"$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN\"")
+        XCTAssertTrue(api.openCommand!.hasPrefix("\"/Apps/Visual Studio Code.app"))
+        XCTAssertNil(c.services[1].openCommand, "the old global open_command is accepted and ignored")
+        XCTAssertFalse(try c.yaml().hasPrefix("version: 1\nopen_command"), "and not written back")
         XCTAssertEqual(try Config.parse(try c.yaml()), c)
         XCTAssertNil(api.expandedPlist(home: "/h")["healthcheck"], "LaunchKit keys never leak into the plist")
         XCTAssertThrowsError(try Config.parseService(yaml: "Label: a\nhealthcheck: {cmd: x}"))
@@ -399,11 +400,11 @@ final class ServerFeatureTests: XCTestCase {
         var env = testEnv(dir, home: dir)
         env.configPath = dir + "/config.yaml"
         let text = """
-        open_command: printf '%s' "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN:$LABEL" > "$HOME/opened.txt"
         services:
           - Label: other
             Program: /bin/true
           - Label: t.files
+            open_command: printf '%s' "$ABSOLUTE_PATH_TO_FILE:$LINE:$COLUMN:$LABEL" > "$HOME/opened.txt"
             ProgramArguments: [/bin/sh, ~/run.sh]
             WorkingDirectory: ~/
             StandardOutPath: ~/a b.log
@@ -421,12 +422,12 @@ final class ServerFeatureTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: dir + "/opened.txt", encoding: .utf8), "\(dir)/a b.log:3:1:t.files", "logs open at their last line")
 
         try ops.open(env.configPath, service: s, config: config)
-        XCTAssertEqual(try String(contentsOfFile: dir + "/opened.txt", encoding: .utf8), "\(env.configPath):5:1:t.files", "config opens at the service's Label")
+        XCTAssertEqual(try String(contentsOfFile: dir + "/opened.txt", encoding: .utf8), "\(env.configPath):4:1:t.files", "config opens at the service's Label")
 
         XCTAssertThrowsError(try ops.open(dir + "/missing", service: s, config: config))
-        var failing = config
+        var failing = s
         failing.openCommand = "echo nope >&2; exit 3"
-        XCTAssertThrowsError(try ops.open(env.configPath, service: s, config: failing)) { XCTAssertTrue("\($0)".contains("nope")) }
+        XCTAssertThrowsError(try ops.open(env.configPath, service: failing, config: config)) { XCTAssertTrue("\($0)".contains("nope")) }
     }
 }
 

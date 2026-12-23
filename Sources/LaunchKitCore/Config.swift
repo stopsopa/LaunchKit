@@ -229,14 +229,11 @@ public struct Service: Equatable {
 
 public struct Config: Equatable {
     public var version: Int
-    /// Default "Open" command for every service. Receives $ABSOLUTE_PATH_TO_FILE, $LINE, $COLUMN, $LABEL.
-    public var openCommand: String?
     public var services: [Service]
 
-    public init(version: Int = 1, services: [Service] = [], openCommand: String? = nil) {
+    public init(version: Int = 1, services: [Service] = []) {
         self.version = version
         self.services = services
-        self.openCommand = openCommand
     }
 
     /// Config plus the companion jobs generated from `healthcheck:`. Idempotent. This is what gets
@@ -251,9 +248,6 @@ public struct Config: Equatable {
         return out
     }
 
-    public func openCommand(for service: Service) -> String? {
-        service.openCommand ?? openCommand
-    }
 
     public func service(_ label: String) -> Service? {
         services.first { $0.label == label }
@@ -293,8 +287,10 @@ public struct Config: Equatable {
                 guard v == 1 else { throw ConfigError("unsupported config version \(v)") }
                 config.version = v
             case "open_command":
-                guard let s = pair.value.stringValue else { throw ConfigError("open_command must be a string") }
-                config.openCommand = s
+                // There used to be a global open command. Files are always opened in the scope of
+                // one service now, so the key is accepted (old configs keep loading) and ignored;
+                // it disappears the next time the config is saved.
+                break
             case "services":
                 guard case .array(let items) = pair.value else { throw ConfigError("services must be a list") }
                 config.services = try items.enumerated().map { try parseService($0.element, index: $0.offset) }
@@ -405,7 +401,6 @@ public struct Config: Equatable {
 
     public func yaml() throws -> String {
         var top: [(Node, Node)] = [(Node("version"), Node(String(version)))]
-        if let c = openCommand { top.append((Node("open_command"), Config.node(for: .string(c)))) }
         top.append((Node("services"), Node(services.filter { $0.derivedFrom == nil }.map { Config.node(for: $0) }, Tag(.seq), .block)))
         return try Yams.serialize(node: Node(top, Tag(.map), .block), indent: 2, width: -1, allowUnicode: true)
     }
