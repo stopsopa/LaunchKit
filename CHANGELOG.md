@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/stopsopa/LaunchKit/compare/v0.2.0...v0.2.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **app:** make the app compile with the swift of the release pipeline ([c8a0375](https://github.com/stopsopa/LaunchKit/commit/c8a03758a630a8bcdfca48b4b738724234ec46c1))
+
 ## [0.2.0](https://github.com/stopsopa/LaunchKit/compare/v0.1.0...v0.2.0) (2026-12-23)
 
 
