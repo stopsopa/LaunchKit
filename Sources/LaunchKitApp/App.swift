@@ -130,7 +130,10 @@ struct ContentView: View {
         }
         .alert("LaunchKit", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("OK") {}
-            Button("Login Items…") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!) }
+            // Only when the message itself sends the user there, and says what to look for.
+            if (model.errorMessage ?? "").contains("Login Items & Extensions") {
+                Button("Open Login Items…") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!) }
+            }
         } message: {
             Text(model.errorMessage ?? "")
         }

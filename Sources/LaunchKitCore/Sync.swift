@@ -143,9 +143,23 @@ public struct Executor {
                 r = client.launchctl(["bootstrap", domainTarget, path])
             }
             if !r.ok {
-                var msg = "load \(env.abbreviate(path)) into \(domainTarget) failed: \(r.message)"
-                if r.message.contains("5:") || r.message.contains("Input/output") {
-                    msg += "\n  launchd gives this same error for several causes. Check: System Settings → General → Login Items & Extensions (is the item switched off?), plist owner/mode, and `launchkit check`."
+                // launchd answers "5: Input/output error" for very different causes, so find the real one.
+                let label = String((path as NSString).lastPathComponent.dropLast(6))
+                let target = domainTarget + "/" + label
+                // 1. it is loaded after all (somebody else loaded it meanwhile): that is what was wanted
+                if client.state(target).loaded { return }
+                var msg = "Could not load \(label) into launchd (\(r.message))."
+                if client.disabledLabels(domainTarget).contains(label) {
+                    // 2. disabled in launchd's own list
+                    msg += "\n\nCause: launchd has it marked as disabled. Press Sync for this service (it enables and loads it), or run: launchctl enable \(target)"
+                } else if let (dict, _) = PlistGenerator.read(path: path), (dict["Label"] as? String) != label {
+                    // 3. file name and Label disagree
+                    msg += "\n\nCause: the plist \(env.abbreviate(path)) has another Label inside than its file name. Press Sync to regenerate it."
+                } else if PlistGenerator.read(path: path) == nil {
+                    msg += "\n\nCause: the plist \(env.abbreviate(path)) is missing or cannot be parsed. Press Sync to regenerate it."
+                } else {
+                    // 4. nothing we can see: the remaining known cause is the switch in System Settings
+                    msg += "\n\nNo cause found in the plist or in launchd's disabled list. The remaining known one: \(Executor.loginItemsHint)"
                 }
                 throw SyncError(message: msg)
             }
@@ -170,6 +184,10 @@ public struct Executor {
         }
         return messages.filter { left.contains($0.key) }
     }
+
+    /// What exactly to look for in System Settings. The app offers its "Login Items…" button only
+    /// for messages which contain this text.
+    public static let loginItemsHint = "System Settings → General → Login Items & Extensions → section \"App Background Activity\": find the entry named after the program this service runs (for a script: \"bash\" or \"sh\", \"Item from unidentified developer\") and make sure its switch is ON. If all are on, there is nothing to change there."
 
     func setPermissions(_ path: String, domain: Domain) throws {
         var attrs: [FileAttributeKey: Any] = [.posixPermissions: 0o644]

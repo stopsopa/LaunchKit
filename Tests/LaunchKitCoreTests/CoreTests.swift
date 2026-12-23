@@ -681,3 +681,42 @@ final class LogTests: XCTestCase {
         XCTAssertEqual(Ops.stripANSI("a \u{1B}[33m>x<\u{1B}[0m \u{1B}[1;32mok\u{1B}[0m [not a code]"), "a >x< ok [not a code]")
     }
 }
+
+final class BootstrapFailureTests: XCTestCase {
+    final class Failing: LaunchctlClient {
+        var disabled = ""
+        var loadedAfter = false
+        func launchctl(_ args: [String]) -> CmdResult {
+            switch args[0] {
+            case "bootstrap": return CmdResult(status: 5, err: "Bootstrap failed: 5: Input/output error")
+            case "print": return loadedAfter ? CmdResult(status: 0, out: "x = {\n\tstate = running\n}") : CmdResult(status: 113)
+            case "print-disabled": return CmdResult(status: 0, out: disabled)
+            default: return CmdResult(status: 0)
+            }
+        }
+    }
+
+    func testTheSameLaunchdErrorIsExplainedByItsRealCause() throws {
+        let dir = NSTemporaryDirectory() + "lk-boot-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir + "/agents", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let env = testEnv(dir, home: dir)
+        let s = Service(plist: [.init("Label", .string("t.one")), .init("Program", .string("/bin/true"))])
+        let path = env.plistPath(s)
+        let client = Failing()
+        let exec = Executor(env: env, client: client)
+        func failure() -> String {
+            do { try exec.perform(.bootstrap(domainTarget: env.domainTarget(.user), path: path), domain: .user, config: Config()); return "" }
+            catch { return "\(error)" }
+        }
+        XCTAssertTrue(failure().contains("missing or cannot be parsed"))
+        try PlistGenerator.generate(s, env: env).write(toFile: path, atomically: true, encoding: .utf8)
+        XCTAssertTrue(failure().contains("Login Items & Extensions"), "only when nothing else explains it")
+        client.disabled = "\t\"t.one\" => disabled\n"
+        let disabled = failure()
+        XCTAssertTrue(disabled.contains("marked as disabled"))
+        XCTAssertFalse(disabled.contains("Login Items"))
+        client.loadedAfter = true
+        XCTAssertEqual(failure(), "", "already loaded is not an error")
+    }
+}
